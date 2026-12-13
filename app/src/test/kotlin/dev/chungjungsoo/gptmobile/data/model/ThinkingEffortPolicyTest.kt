@@ -72,6 +72,19 @@ class ThinkingEffortPolicyTest {
         assertTrue(supportsAdjustableThinkingEffort(ClientType.OLLAMA, "llama3"))
         assertTrue(supportsAdjustableThinkingEffort(ClientType.OPENROUTER, "any-model"))
         assertFalse(supportsAdjustableThinkingEffort(ClientType.LITERT_LM, "gemma-3"))
+        assertEquals(
+            listOf(ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH),
+            automaticOfferedThinkingEfforts(ClientType.MISTRAL, "mistral-large-latest")
+        )
+        assertEquals(listOf(ThinkingEffort.HIGH), automaticOfferedThinkingEfforts(ClientType.MISTRAL, "mistral-small-2603"))
+        assertEquals(
+            listOf(ThinkingEffort.LOW, ThinkingEffort.HIGH, ThinkingEffort.MAX),
+            automaticOfferedThinkingEfforts(ClientType.MISTRAL, "zai-glm-5-3")
+        )
+        assertFalse(supportsAdjustableThinkingEffort(ClientType.MISTRAL, "mistral-embed"))
+        assertEquals("low", mistralReasoningEffort("mistral-large-4-0", ThinkingEffort.MINIMAL))
+        assertEquals("high", mistralReasoningEffort("mistral-large-4-0", ThinkingEffort.MAX))
+        assertEquals("high", mistralReasoningEffort("mistral-small-latest", ThinkingEffort.LOW))
     }
 
     @Test

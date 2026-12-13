@@ -109,7 +109,10 @@ class OpenAIAPIImpl @Inject constructor(
             retryGenerationRequest()
             applyPlatformStreamingTimeout(timeoutSeconds)
             contentType(ContentType.Application.Json)
-            setBody(NetworkClient.openAIJson.encodeToString(request))
+            val encodedRequest = NetworkClient.openAIJson.encodeToString(request)
+            setBody(
+                if (config.mistralChatCompletions) mistralChatCompletionPayload(encodedRequest) else encodedRequest
+            )
             accept(ContentType.Text.EventStream)
             config.token?.let { bearerAuth(it) }
         }.execute { response ->
@@ -141,8 +144,13 @@ class OpenAIAPIImpl @Inject constructor(
                     // OpenAI sends "[DONE]" as final message
                     if (data == "[DONE]") break
 
+                    val payload = if (config.mistralChatCompletions) {
+                        normalizeMistralChatCompletionChunk(data)
+                    } else {
+                        data
+                    }
                     val chunk = try {
-                        NetworkClient.openAIJson.decodeFromString<ChatCompletionChunk>(data)
+                        NetworkClient.openAIJson.decodeFromString<ChatCompletionChunk>(payload)
                     } catch (_: SerializationException) {
                         // Skip malformed chunks.
                         continue

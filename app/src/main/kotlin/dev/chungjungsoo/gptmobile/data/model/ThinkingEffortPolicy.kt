@@ -60,6 +60,7 @@ fun automaticOfferedThinkingEfforts(clientType: ClientType, model: String): List
     ClientType.ANTHROPIC -> anthropicOfferedEfforts(model)
     ClientType.GOOGLE -> geminiOfferedEfforts(model)
     ClientType.GROQ, ClientType.OPENROUTER, ClientType.OLLAMA, ClientType.CUSTOM -> GENERIC_EFFORTS
+    ClientType.MISTRAL -> mistralOfferedThinkingEfforts(model)
     ClientType.LITERT_LM -> emptyList()
 }
 
@@ -195,9 +196,47 @@ fun openAIChatReasoningFields(platform: PlatformV2): OpenAIChatReasoningFields {
 
         ClientType.CUSTOM -> OpenAIChatReasoningFields(reasoningEffort = effort.storageValue)
 
+        ClientType.MISTRAL -> OpenAIChatReasoningFields(
+            reasoningEffort = mistralReasoningEffort(platform.model, effort)
+        )
+
         else -> OpenAIChatReasoningFields()
     }
 }
+
+/**
+ * Mistral publishes different reasoning_effort enums per model.
+ * Large 4 accepts low, medium, and high. Small 2603 and Medium 3.5 accept high
+ * (none is "thinking off", which omits the field). GLM 5.3 accepts low, high, and max.
+ */
+internal fun mistralOfferedThinkingEfforts(model: String): List<ThinkingEffort> {
+    val id = model.trim().lowercase()
+    return when {
+        isMistralLarge4(id) -> listOf(ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH)
+        isMistralHighOnlyReasoningModel(id) -> listOf(ThinkingEffort.HIGH)
+        isZaiGlm53(id) -> listOf(ThinkingEffort.LOW, ThinkingEffort.HIGH, ThinkingEffort.MAX)
+        else -> emptyList()
+    }
+}
+
+internal fun mistralReasoningEffort(model: String, effort: ThinkingEffort): String {
+    val offered = mistralOfferedThinkingEfforts(model)
+    if (offered.isEmpty()) return effort.storageValue
+    return nearestThinkingEffort(effort, offered).storageValue
+}
+
+private fun isMistralLarge4(modelId: String): Boolean = modelId == "mistral-large" ||
+    modelId == "mistral-large-latest" ||
+    modelId.startsWith("mistral-large-4")
+
+private fun isMistralHighOnlyReasoningModel(modelId: String): Boolean = modelId == "mistral-small-2603" ||
+    modelId == "mistral-small-latest" ||
+    modelId == "mistral-medium-3-5" ||
+    modelId == "mistral-medium-3.5" ||
+    modelId.startsWith("mistral-medium-3-5") ||
+    modelId.startsWith("mistral-medium-3.5")
+
+private fun isZaiGlm53(modelId: String): Boolean = modelId.contains("glm-5-3") || modelId.contains("glm-5.3")
 
 fun groqReasoningEffort(model: String, effort: ThinkingEffort): String? {
     if (!supportsAdjustableThinkingEffort(ClientType.GROQ, model)) return null

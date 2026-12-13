@@ -33,14 +33,14 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
-          # Oracle 17 on current ubuntu-latest throws CgroupInfo NPE inside
-          # AGP's JvmWideVariable while creating the debug keystore.
-          distribution: "temurin"
-          java-version: "21"
+          distribution: "oracle"
+          java-version: "17"
           cache: "gradle"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
 
       - name: Set up Python for native libraries
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -54,22 +54,12 @@ jobs:
 
       - name: Build debug APK
         env:
-          # setup-python exports LD_LIBRARY_PATH, which breaks the keytool
-          # process AGP uses to create the debug keystore.
+          # Oracle JDK 17 NPEs in cgroup detection on ubuntu-latest (26.04),
+          # which crashes AGP while creating the debug keystore.
+          JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+          # setup-python exports LD_LIBRARY_PATH, which breaks later Java tooling.
           LD_LIBRARY_PATH: ""
-          ANDROID_USER_HOME: ${{ github.workspace }}/.android-user
-        run: |
-          mkdir -p "$ANDROID_USER_HOME"
-          keytool -genkeypair \
-            -keystore "$ANDROID_USER_HOME/debug.keystore" \
-            -storepass android \
-            -keypass android \
-            -alias AndroidDebugKey \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-          ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
