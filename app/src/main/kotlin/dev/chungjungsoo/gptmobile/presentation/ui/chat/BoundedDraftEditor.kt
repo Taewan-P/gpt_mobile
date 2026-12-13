@@ -45,6 +45,9 @@ import kotlinx.coroutines.withContext
 
 internal const val LARGE_DRAFT_EDITOR_TAG = "large-draft-editor"
 
+private const val CHUNKED_DRAFT = -1
+private const val EXTERNAL_DRAFT_EDIT = -2
+
 /**
  * Sends the chunked document back into [TextFieldState] without laying it out.
  * The composer calls this on send so the view model still reads [TextFieldState].
@@ -131,11 +134,25 @@ internal fun BoundedDraftEditor(
     }
     LaunchedEffect(state) {
         snapshotFlow {
-            if (document != null) -1 else state.text.length
-        }.collect { length ->
-            if (length < 0 || document != null) return@collect
-            if (length > DIRECT_FIELD_MAX_CHARS) {
-                loadingCharacters = length
+            val doc = document
+            when {
+                doc == null -> state.text.length
+                // The editor's own edits keep both lengths equal. A mismatch means the view model
+                // replaced the draft, for example clearing it after a send.
+                mirrored && state.text.length != doc.length -> EXTERNAL_DRAFT_EDIT
+                else -> CHUNKED_DRAFT
+            }
+        }.collect { observed ->
+            if (observed == CHUNKED_DRAFT) return@collect
+            if (observed == EXTERNAL_DRAFT_EDIT) {
+                document = null
+                focusedChunk = 0
+                chunkGeneration++
+            }
+            if (document != null) return@collect
+            val backingLength = state.text.length
+            if (backingLength > DIRECT_FIELD_MAX_CHARS) {
+                loadingCharacters = backingLength
                 withFrameNanos { }
             }
             val backing = state.text.toString()
