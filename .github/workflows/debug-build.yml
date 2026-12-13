@@ -38,24 +38,11 @@ jobs:
           cache: "gradle"
 
       - name: Build debug APK
-        run: |
-          # AGP looks for the debug keystore under the JVM user.home, which
-          # ubuntu-latest does not create. validateSigningDebug fails when
-          # that file is missing and the directory is not writable.
-          java_home_dir="$(java -XshowSettings:properties -version 2>&1 | awk -F'= ' '/user\.home = / {print $2}')"
-          mkdir -p "$java_home_dir/.android"
-          rm -f "$java_home_dir/.android/debug.keystore"
-          keytool -genkeypair \
-            -keystore "$java_home_dir/.android/debug.keystore" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-          ls -l "$java_home_dir/.android/debug.keystore"
-          ./gradlew assembleDebug --no-daemon --stacktrace
+        env:
+          # Oracle JDK 17 NPEs in cgroup detection on ubuntu-latest (26.04),
+          # which crashes AGP while creating the debug keystore.
+          JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+        run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
