@@ -143,6 +143,30 @@ class ChatViewModelSendTest {
     }
 
     @Test
+    fun `stop after the database reports the turn but before the insert returns still cancels`() = runBlocking {
+        val repo = FakeChatRepository()
+        val committed = CompletableDeferred<Unit>()
+        val returnGate = CompletableDeferred<Unit>()
+        repo.persist = { request ->
+            val result = repo.defaultPersist(request)
+            committed.complete(Unit)
+            returnGate.await()
+            result
+        }
+        val vm = readyViewModel(repo)
+
+        send(vm, "hello")
+        withTimeout(3_000) { committed.await() }
+        settle()
+        onMain { vm.cancelActiveRuns() }
+        returnGate.complete(Unit)
+        awaitIdle(vm)
+
+        assertTrue("no reply may start after stop", repo.markRunningCalls.isEmpty())
+        assertEquals(listOf(AgentRunStatus.CANCELED), repo.newRuns().map { it.status })
+    }
+
+    @Test
     fun `a reply that ends before the screen sees it still leaves the screen idle`() = runBlocking {
         val repo = FakeChatRepository()
         repo.reply = { flowOf(ApiState.Error("network unreachable"), ApiState.Done) }

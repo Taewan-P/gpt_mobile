@@ -1175,6 +1175,7 @@ class ChatViewModel @Inject constructor(
         }
         send.stage = SendStage.STARTED
         agentRunCoordinator.start(requests)
+        clearSettledSend(send)
         syncThinkingEffortAfterSave(persisted.chatRoom, _chatRoom.value.thinkingEffort)
     }
 
@@ -1275,6 +1276,7 @@ class ChatViewModel @Inject constructor(
                 )
             }
         }
+        clearSettledSend(send)
         notice?.let { _attachmentNotice.value = it }
     }
 
@@ -1480,8 +1482,10 @@ class ChatViewModel @Inject constructor(
                     val persisted = groupPersistedMessages(messages, enabledPlatformsInChat, chatId)
                     val send = activeSend
                     if (send != null && !send.turnSeen) {
-                        val savedUserId = send.persisted?.userMessage?.id
-                        send.turnSeen = savedUserId != null && persisted.userMessages.any { it.id == savedUserId }
+                        // Room can deliver the saved turn before the insert call returns here.
+                        send.turnSeen = persisted.userMessages.any { user ->
+                            user.id > 0 && user.createdAt == send.message.createdAt && user.content == send.message.content
+                        }
                     }
                     val groupedMessages = if (send == null || send.turnSeen) {
                         persisted
@@ -1578,8 +1582,10 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    // A send still preparing or saving stays active, so a stop tap and a late failure still reach it.
     private fun clearSettledSend(send: OptimisticSend) {
-        if (activeSend === send && send.runsSeen && send.turnSeen) activeSend = null
+        val finished = send.stage == SendStage.STARTED || send.stage == SendStage.DONE
+        if (activeSend === send && finished && send.runsSeen && send.turnSeen) activeSend = null
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
