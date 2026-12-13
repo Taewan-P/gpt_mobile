@@ -94,7 +94,7 @@ class AgentRunCoordinator @Inject constructor(
                 }
                 collectCompactionResult(
                     timeoutMillis = AgentRunLimits().runTimeoutMillis,
-                    timeoutMessage = context.getString(R.string.chat_context_timeout)
+                    timeoutMessage = string(R.string.chat_context_timeout, "Compaction timed out. The transcript and last valid checkpoint were kept.")
                 ) { chatRepository.compactNow(chatId, platform) }
             }
         }
@@ -171,6 +171,27 @@ class AgentRunCoordinator @Inject constructor(
         requestCancellation(runIds, isInterrupted = false)
     }
 
+    /**
+     * Cancels these runs even if [start] has not registered them yet. A queued run is marked
+     * CANCELED in the database, and markAgentRunRunning then refuses to start it.
+     */
+    fun cancelRuns(runIds: Set<String>) {
+        requestCancellation(runIds, isInterrupted = false)
+    }
+
+    /** Finishes runs that were saved but never handed to [start]. */
+    suspend fun finishUnstartedRuns(runs: List<Pair<String, MessageV2>>, status: String, error: String?) {
+        val completedAt = currentEpochSeconds()
+        runs.forEach { (runId, assistantMessage) ->
+            runCatching {
+                if (error != null) chatRepository.updateAgentMessage(terminalAgentMessage(assistantMessage, error, completedAt))
+            }
+            runCatching {
+                chatRepository.finishQueuedAgentRun(runId, status, completedAt, error)
+            }
+        }
+    }
+
     fun cancelAll() {
         requestCancellation(jobs.keys.toSet(), isInterrupted = false)
     }
@@ -231,24 +252,9 @@ class AgentRunCoordinator @Inject constructor(
 
     private fun failQueuedStarts(requests: List<AgentRunRequest>, error: RuntimeException) {
         scope.launch {
-            val completedAt = currentEpochSeconds()
             val message = error.message?.takeIf { it.isNotBlank() }
                 ?: "Android did not allow the foreground agent service to start."
-            requests.forEach { request ->
-                runCatching {
-                    chatRepository.updateAgentMessage(
-                        terminalAgentMessage(request.assistantMessage, message, completedAt)
-                    )
-                }
-                runCatching {
-                    chatRepository.finishQueuedAgentRun(
-                        request.runId,
-                        AgentRunStatus.FAILED,
-                        completedAt,
-                        message
-                    )
-                }
-            }
+            finishUnstartedRuns(requests.map { it.runId to it.assistantMessage }, AgentRunStatus.FAILED, message)
         }
     }
 
@@ -258,7 +264,7 @@ class AgentRunCoordinator @Inject constructor(
         try {
             if (!withContext(NonCancellable) { chatRepository.markAgentRunRunning(request.runId, startedAt) }) return
             val outcome = collectGenerationOutcome(
-                timeoutMessage = context.getString(R.string.agent_run_timeout)
+                timeoutMessage = string(R.string.agent_run_timeout, "The response timed out. Partial output was kept.")
             ) {
                 chatRepository.completeChat(
                     request.userMessages,
@@ -283,7 +289,7 @@ class AgentRunCoordinator @Inject constructor(
                             AgentRunNotice(
                                 request.chatId,
                                 request.runId,
-                                if (active) context.getString(R.string.chat_context_compacting) else "",
+                                if (active) string(R.string.chat_context_compacting, "Compacting conversation…") else "",
                                 key = "compaction"
                             )
                         )
@@ -381,11 +387,13 @@ class AgentRunCoordinator @Inject constructor(
             AgentRunNotice(
                 chatId = chatId,
                 runId = runId,
-                message = saveFailureNotice(error, context.getString(R.string.agent_run_save_failed)),
+                message = saveFailureNotice(error, string(R.string.agent_run_save_failed, "Could not save this reply.")),
                 persistent = true
             )
         )
     }
+
+    private fun string(resId: Int, fallback: String): String = runCatching { context.getString(resId) }.getOrDefault(fallback)
 }
 
 internal fun saveFailureNotice(error: Throwable, fallbackMessage: String): String = error.message?.takeIf { it.isNotBlank() } ?: fallbackMessage
