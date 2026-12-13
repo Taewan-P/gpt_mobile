@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -257,8 +258,12 @@ fun UserMessageEditDialog(
     val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var question by remember { mutableStateOf(initialQuestion.content) }
-    val questionFieldMaxLines = 8
+    val questionField = remember(initialQuestion.content) { TextFieldState(initialQuestion.content) }
+    val questionFlush = remember { DraftFlushHandle() }
+    var questionEdited by remember { mutableStateOf(false) }
+    var questionHasText by remember(initialQuestion.content) {
+        mutableStateOf(initialQuestion.content.isNotEmpty())
+    }
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -284,16 +289,22 @@ fun UserMessageEditDialog(
         title = { Text(text = stringResource(R.string.edit_question)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                Text(
+                    text = stringResource(R.string.user_message),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                BoundedDraftEditor(
+                    state = questionField,
+                    enabled = true,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    maxHeight = 220.dp,
+                    flushHandle = questionFlush,
+                    onHasTextChange = { questionHasText = it },
+                    onUserEdit = { questionEdited = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 80.dp)
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    value = question,
-                    onValueChange = { question = it },
-                    minLines = 3,
-                    maxLines = questionFieldMaxLines,
-                    label = { Text(stringResource(R.string.user_message)) }
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
                 )
                 AttachmentEditorSection(
                     attachments = attachments,
@@ -307,9 +318,15 @@ fun UserMessageEditDialog(
             val hasPendingOrFailedAttachments = attachments.any { it.status != ChatAttachmentDraft.Status.Ready }
             TextButton(
                 enabled = !hasPendingOrFailedAttachments &&
-                    (question.isNotBlank() || attachments.isNotEmpty()) &&
-                    (question != initialQuestion.content || attachments.mapNotNull { it.attachment } != initialQuestion.attachments),
-                onClick = { onConfirmRequest(initialQuestion.copy(content = question)) }
+                    (questionHasText || attachments.isNotEmpty()) &&
+                    (
+                        questionEdited ||
+                            attachments.mapNotNull { it.attachment } != initialQuestion.attachments
+                        ),
+                onClick = {
+                    questionFlush.flush(questionField)
+                    onConfirmRequest(initialQuestion.copy(content = questionField.text.toString()))
+                }
             ) {
                 Text(stringResource(R.string.confirm))
             }
@@ -339,8 +356,22 @@ fun AssistantMessageEditDialog(
     val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var responseText by remember { mutableStateOf(initialMessage.effectiveContent()) }
-    var thoughtsText by remember { mutableStateOf(initialMessage.effectiveThoughts()) }
+    val responseField = remember(initialMessage.effectiveContent()) {
+        TextFieldState(initialMessage.effectiveContent())
+    }
+    val thoughtsField = remember(initialMessage.effectiveThoughts()) {
+        TextFieldState(initialMessage.effectiveThoughts())
+    }
+    val responseFlush = remember { DraftFlushHandle() }
+    val thoughtsFlush = remember { DraftFlushHandle() }
+    var responseEdited by remember { mutableStateOf(false) }
+    var thoughtsEdited by remember { mutableStateOf(false) }
+    var responseHasText by remember(initialMessage.effectiveContent()) {
+        mutableStateOf(initialMessage.effectiveContent().isNotEmpty())
+    }
+    var thoughtsHasText by remember(initialMessage.effectiveThoughts()) {
+        mutableStateOf(initialMessage.effectiveThoughts().isNotEmpty())
+    }
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -366,27 +397,39 @@ fun AssistantMessageEditDialog(
         title = { Text(text = stringResource(R.string.edit_assistant_message)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 80.dp)
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    value = responseText,
-                    onValueChange = { responseText = it },
-                    minLines = 3,
-                    maxLines = 8,
-                    label = { Text(stringResource(R.string.assistant_message)) }
+                Text(
+                    text = stringResource(R.string.assistant_message),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
-                OutlinedTextField(
+                BoundedDraftEditor(
+                    state = responseField,
+                    enabled = true,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    maxHeight = 220.dp,
+                    flushHandle = responseFlush,
+                    onHasTextChange = { responseHasText = it },
+                    onUserEdit = { responseEdited = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 80.dp)
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    value = thoughtsText,
-                    onValueChange = { thoughtsText = it },
-                    minLines = 2,
-                    maxLines = 8,
-                    label = { Text(stringResource(R.string.assistant_thoughts)) }
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                Text(
+                    text = stringResource(R.string.assistant_thoughts),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                BoundedDraftEditor(
+                    state = thoughtsField,
+                    enabled = true,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    maxHeight = 160.dp,
+                    flushHandle = thoughtsFlush,
+                    onHasTextChange = { thoughtsHasText = it },
+                    onUserEdit = { thoughtsEdited = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
                 )
                 AttachmentEditorSection(
                     attachments = attachments,
@@ -400,16 +443,18 @@ fun AssistantMessageEditDialog(
             val hasPendingOrFailedAttachments = attachments.any { it.status != ChatAttachmentDraft.Status.Ready }
             TextButton(
                 enabled = !hasPendingOrFailedAttachments &&
-                    (responseText.isNotBlank() || thoughtsText.isNotBlank() || attachments.isNotEmpty()) &&
+                    (responseHasText || thoughtsHasText || attachments.isNotEmpty()) &&
                     (
-                        responseText != initialMessage.effectiveContent() ||
-                            thoughtsText != initialMessage.effectiveThoughts() ||
+                        responseEdited ||
+                            thoughtsEdited ||
                             attachments.mapNotNull { it.attachment } != initialMessage.attachments
                         ),
                 onClick = {
+                    responseFlush.flush(responseField)
+                    thoughtsFlush.flush(thoughtsField)
                     onConfirmRequest(
-                        initialMessage.copy(content = responseText),
-                        thoughtsText
+                        initialMessage.copy(content = responseField.text.toString()),
+                        thoughtsField.text.toString()
                     )
                 }
             ) {
