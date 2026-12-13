@@ -49,7 +49,7 @@ jobs:
 
       - name: Prepare NPU libraries
         run: |
-          sdkmanager "ndk;28.1.13356709"
+          sdkmanager "ndk;28.1.13356709" "platforms;android-35"
           python3 scripts/prepare_npu_runtime.py
 
       - name: Build Unsigned Release APK and App Bundle
