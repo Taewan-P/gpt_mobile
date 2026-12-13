@@ -191,17 +191,21 @@ class AgentRunCoordinator @Inject constructor(
         }
     }
 
-    /** Finishes runs that were saved but never handed to [start]. */
-    suspend fun finishUnstartedRuns(runs: List<Pair<String, MessageV2>>, status: String, error: String?) {
+    /**
+     * Finishes runs that were saved but never handed to [start].
+     * Returns false if any run's status could not be written, so the caller can retry.
+     */
+    suspend fun finishUnstartedRuns(runs: List<Pair<String, MessageV2>>, status: String, error: String?): Boolean {
         val completedAt = currentEpochSeconds()
+        var allWritten = true
         runs.forEach { (runId, assistantMessage) ->
             runCatching {
                 if (error != null) chatRepository.updateAgentMessage(terminalAgentMessage(assistantMessage, error, completedAt))
             }
-            runCatching {
-                chatRepository.finishQueuedAgentRun(runId, status, completedAt, error)
-            }
+            runCatching { chatRepository.finishQueuedAgentRun(runId, status, completedAt, error) }
+                .onFailure { allWritten = false }
         }
+        return allWritten
     }
 
     fun cancelAll() {

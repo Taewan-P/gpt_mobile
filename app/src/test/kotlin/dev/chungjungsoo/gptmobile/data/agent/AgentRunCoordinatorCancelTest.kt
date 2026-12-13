@@ -44,6 +44,18 @@ class AgentRunCoordinatorCancelTest {
         assertEquals(AgentRunStatus.CANCELED, repo.statuses[RUN_ID])
     }
 
+    @Test
+    fun `finishing unstarted runs reports a status write that failed`() = runBlocking {
+        val repo = RecordingRunRepository()
+        repo.failQueuedWrites = true
+        val coordinator = AgentRunCoordinator(ServiceContext(), repo)
+
+        val written = coordinator.finishUnstartedRuns(listOf(RUN_ID to assistant()), AgentRunStatus.CANCELED, error = null)
+
+        assertEquals(false, written)
+        assertEquals(AgentRunStatus.QUEUED, repo.statuses[RUN_ID])
+    }
+
     private fun request() = AgentRunRequest(
         runId = RUN_ID,
         chatId = 7,
@@ -68,6 +80,9 @@ class AgentRunCoordinatorCancelTest {
         @Volatile
         var holdCancelWriteUntilRunning = false
 
+        @Volatile
+        var failQueuedWrites = false
+
         private fun move(runId: String, to: String, from: Set<String>): Boolean {
             val current = statuses[runId] ?: return false
             if (current !in from) return false
@@ -83,6 +98,7 @@ class AgentRunCoordinatorCancelTest {
         }
 
         override suspend fun finishQueuedAgentRun(runId: String, status: String, completedAt: Long, terminalError: String?): Boolean {
+            check(!failQueuedWrites) { "disk I/O error" }
             return move(runId, status, setOf(AgentRunStatus.QUEUED))
         }
 

@@ -196,6 +196,35 @@ class ChatViewModelSendTest {
     }
 
     @Test
+    fun `a stop whose cancel cannot be saved says so and the next stop retries it`() = runBlocking {
+        val repo = FakeChatRepository()
+        val persistEntered = CompletableDeferred<Unit>()
+        val persistGate = CompletableDeferred<Unit>()
+        repo.persist = { request ->
+            persistEntered.complete(Unit)
+            persistGate.await()
+            repo.defaultPersist(request)
+        }
+        repo.failQueuedWritesOnce = true
+        val vm = readyViewModel(repo)
+        val notices = collectNotices(vm)
+
+        send(vm, "hello")
+        withTimeout(3_000) { persistEntered.await() }
+        onMain { vm.cancelActiveRuns() }
+        persistGate.complete(Unit)
+        eventually { notices.isNotEmpty() }
+        assertEquals(listOf(AgentRunStatus.QUEUED), repo.newRuns().map { it.status })
+
+        onMain { vm.cancelActiveRuns() }
+        eventually { repo.newRuns().all { it.status == AgentRunStatus.CANCELED } }
+        awaitIdle(vm)
+
+        assertTrue(repo.markRunningCalls.isEmpty())
+        assertEquals(listOf("Could not save this reply."), notices)
+    }
+
+    @Test
     fun `a reply that ends before the screen sees it still leaves the screen idle`() = runBlocking {
         val repo = FakeChatRepository()
         repo.reply = { flowOf(ApiState.Error("network unreachable"), ApiState.Done) }
@@ -700,6 +729,9 @@ class ChatViewModelSendTest {
         var publishRunsOnlyWhenFinished = false
 
         @Volatile
+        var failQueuedWritesOnce = false
+
+        @Volatile
         var onRunStart: () -> Unit = {}
 
         @Volatile
@@ -840,7 +872,13 @@ class ChatViewModelSendTest {
 
         override suspend fun finishAgentRun(runId: String, status: String, completedAt: Long, terminalError: String?): Boolean = setStatus(runId, status, setOf(AgentRunStatus.RUNNING))
 
-        override suspend fun finishQueuedAgentRun(runId: String, status: String, completedAt: Long, terminalError: String?): Boolean = setStatus(runId, status, setOf(AgentRunStatus.QUEUED))
+        override suspend fun finishQueuedAgentRun(runId: String, status: String, completedAt: Long, terminalError: String?): Boolean {
+            if (failQueuedWritesOnce) {
+                failQueuedWritesOnce = false
+                error("disk I/O error")
+            }
+            return setStatus(runId, status, setOf(AgentRunStatus.QUEUED))
+        }
 
         override suspend fun finishActiveAgentRun(runId: String, status: String, completedAt: Long, terminalError: String?): Boolean = setStatus(runId, status, setOf(AgentRunStatus.QUEUED, AgentRunStatus.RUNNING))
 

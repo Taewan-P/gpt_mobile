@@ -246,6 +246,9 @@ class ChatViewModel @Inject constructor(
         var runsSeen = false
         var runsFinished = false
         var turnSeen = false
+
+        // Set when finishing never-started runs could not be written; the next stop tap retries it.
+        var unfinishedStatus: String? = null
     }
 
     init {
@@ -296,7 +299,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun cancelActiveRuns() {
-        val send = activeSend?.takeIf { it.stage != SendStage.DONE }
+        val send = activeSend?.takeIf { it.stage != SendStage.DONE || it.unfinishedStatus != null }
         if (send == null) {
             contextOperationJob?.cancel()
         } else {
@@ -315,7 +318,7 @@ class ChatViewModel @Inject constructor(
 
                 SendStage.STARTED -> agentRunCoordinator.cancelRuns(send.runIds.values.toSet())
 
-                SendStage.DONE -> Unit
+                SendStage.DONE -> viewModelScope.launch { writeUnstartedRuns(send, checkNotNull(send.unfinishedStatus), notice = null) }
             }
         }
         pendingQuestionText?.let { queued ->
@@ -1265,10 +1268,14 @@ class ChatViewModel @Inject constructor(
 
     /** The turn is saved but no reply was started: finish its runs so nothing waits on them. */
     private suspend fun finishUnstartedTurn(send: OptimisticSend, status: String, notice: String?) {
-        val persisted = send.persisted ?: return
-        if (send.stage == SendStage.DONE) return
+        if (send.persisted == null || send.stage == SendStage.DONE) return
         send.stage = SendStage.DONE
-        withContext(NonCancellable) {
+        writeUnstartedRuns(send, status, notice)
+    }
+
+    private suspend fun writeUnstartedRuns(send: OptimisticSend, status: String, notice: String?) {
+        val persisted = send.persisted ?: return
+        val written = withContext(NonCancellable) {
             withContext(Dispatchers.IO) {
                 agentRunCoordinator.finishUnstartedRuns(
                     persisted.runs.map(AgentRun::runId).zip(persisted.assistantMessages),
@@ -1277,8 +1284,10 @@ class ChatViewModel @Inject constructor(
                 )
             }
         }
+        send.unfinishedStatus = if (written) null else status
         clearSettledSend(send)
-        notice?.let { _attachmentNotice.value = it }
+        val shown = notice ?: if (written) null else string(R.string.agent_run_save_failed, "Could not save this reply.")
+        shown?.let { _attachmentNotice.value = it }
     }
 
     private fun releaseContextOperation(job: Job?) {
@@ -1591,7 +1600,7 @@ class ChatViewModel @Inject constructor(
     // ids, because the coordinator registers them later on its own thread.
     private fun clearSettledSend(send: OptimisticSend) {
         val finished = send.stage == SendStage.STARTED || send.stage == SendStage.DONE
-        if (activeSend === send && finished && send.turnSeen && send.runsFinished) activeSend = null
+        if (activeSend === send && finished && send.turnSeen && send.runsFinished && send.unfinishedStatus == null) activeSend = null
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
