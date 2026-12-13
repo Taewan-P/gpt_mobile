@@ -1,6 +1,7 @@
 package dev.chungjungsoo.gptmobile.data.agent.provider
 
 import dev.chungjungsoo.gptmobile.data.agent.ProviderEvent
+import dev.chungjungsoo.gptmobile.data.dto.anthropic.common.CompactionContent
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.common.MessageContent
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.common.RedactedThinkingContent
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.common.TextContent
@@ -11,9 +12,15 @@ import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.ContentDeltaRespon
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.ContentStartResponseChunk
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.ContentStopResponseChunk
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.ErrorResponseChunk
+import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.MessageDeltaResponseChunk
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.MessageResponseChunk
+import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.MessageStartResponseChunk
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.MessageStopResponseChunk
+import dev.chungjungsoo.gptmobile.data.dto.anthropic.response.Usage
 import dev.chungjungsoo.gptmobile.data.dto.google.response.GenerateContentResponse
+import dev.chungjungsoo.gptmobile.data.dto.google.response.UsageMetadata
+import dev.chungjungsoo.gptmobile.data.dto.groq.response.GroqUsage
+import dev.chungjungsoo.gptmobile.data.dto.openai.response.ChatCompletionUsage
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ChatToolCallDelta
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.FunctionCallArgumentsDeltaEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.FunctionCallArgumentsDoneEvent
@@ -23,6 +30,7 @@ import dev.chungjungsoo.gptmobile.data.dto.openai.response.ReasoningSummaryTextD
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseCompletedEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseErrorEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseFailedEvent
+import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseUsage
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponsesStreamEvent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -35,11 +43,15 @@ class OpenAIResponsesEventAssembler {
     )
 
     private val pending = mutableMapOf<String, PendingCall>()
+    private val outputText = StringBuilder()
 
     fun accept(event: ResponsesStreamEvent): List<ProviderEvent> = when (event) {
         is ReasoningSummaryTextDeltaEvent -> listOf(ProviderEvent.ThinkingDelta(event.delta))
 
-        is OutputTextDeltaEvent -> listOf(ProviderEvent.TextDelta(event.delta))
+        is OutputTextDeltaEvent -> {
+            outputText.append(event.delta)
+            listOf(ProviderEvent.TextDelta(event.delta))
+        }
 
         is OutputItemAddedEvent -> {
             if (event.item.type != "function_call") {
@@ -75,10 +87,15 @@ class OpenAIResponsesEventAssembler {
 
         is ResponseErrorEvent -> listOf(ProviderEvent.Failed(event.message))
 
-        is ResponseCompletedEvent -> listOf(ProviderEvent.Completed)
+        is ResponseCompletedEvent -> buildList {
+            event.response.usage.toProviderUsage()?.let(::add)
+            add(ProviderEvent.Completed)
+        }
 
         else -> emptyList()
     }
+
+    fun replayText(): String = outputText.toString()
 }
 
 class ChatCompletionsEventAssembler {
@@ -100,15 +117,19 @@ class ChatCompletionsEventAssembler {
         reasoning?.takeIf { it.isNotEmpty() }?.let { events += ProviderEvent.ThinkingDelta(it) }
         content?.takeIf { it.isNotEmpty() }?.let { events += ProviderEvent.TextDelta(it) }
         toolCalls.orEmpty().forEach { delta ->
-            val call = pending.getOrPut(delta.index) { PendingCall() }
-            delta.id?.let { call.callId = it }
-            delta.function?.name?.let { call.name = it }
+            val call = resolvePending(delta)
+            delta.id?.takeIf { it.isNotBlank() }?.let { incomingId ->
+                if (call.callId.isNullOrBlank()) call.callId = incomingId
+            }
+            delta.function?.name?.takeIf { it.isNotBlank() }?.let { incomingName ->
+                call.name = mergeStreamedToolName(call.name, incomingName)
+            }
             delta.function?.arguments?.let { call.arguments.append(it) }
         }
         if (finishReason == "tool_calls") {
             pending.values.forEach { call ->
-                val callId = call.callId
-                val name = call.name
+                val callId = call.callId?.takeIf { it.isNotBlank() }
+                val name = call.name?.takeIf { it.isNotBlank() }
                 events += if (callId == null || name == null) {
                     ProviderEvent.Failed("Provider returned an incomplete function call.")
                 } else {
@@ -118,6 +139,54 @@ class ChatCompletionsEventAssembler {
             pending.clear()
         }
         return events
+    }
+
+    // Compatible routers (including gateways such as Clouvia) stream the function
+    // name and id on the first delta, then resend both as "" while arguments
+    // continue. Others omit index, or repeat the same id under a new index.
+    // A blank id or name must not wipe the values already accumulated.
+    private fun resolvePending(delta: ChatToolCallDelta): PendingCall {
+        val id = delta.id?.takeIf { it.isNotBlank() }
+        if (id != null) {
+            pending.entries.firstOrNull { it.value.callId == id }?.let { return it.value }
+        }
+
+        val index = delta.index
+        if (index != null) {
+            pending[index]?.let { existing ->
+                val existingId = existing.callId
+                if (id != null && !existingId.isNullOrBlank() && existingId != id) {
+                    return startCall(nextIndex())
+                }
+                return existing
+            }
+            if (id == null && delta.function?.name.isNullOrBlank() && pending.size == 1) {
+                return pending.values.first()
+            }
+            return startCall(index)
+        }
+
+        if (id != null) return startCall(nextIndex())
+        if (pending.size == 1) return pending.values.first()
+        return startCall(if (pending.containsKey(0)) nextIndex() else 0)
+    }
+
+    private fun startCall(index: Int): PendingCall {
+        val call = PendingCall()
+        pending[index] = call
+        return call
+    }
+
+    private fun nextIndex(): Int = (pending.keys.maxOrNull() ?: -1) + 1
+
+    private fun mergeStreamedToolName(current: String?, incoming: String): String {
+        if (current.isNullOrEmpty()) return incoming
+        // An exact repeat is a retransmission. A longer value that already
+        // starts with the accumulated name is a cumulative snapshot. Any other
+        // fragment is appended, including one that happens to be a prefix of
+        // the name so far ("foo_" then "foo" is "foo_foo", not "foo_").
+        if (incoming == current || incoming.startsWith(current)) return incoming
+        return current + incoming
     }
 }
 
@@ -132,9 +201,30 @@ class AnthropicEventAssembler {
     private val pendingText = mutableMapOf<Int, StringBuilder>()
     private val pendingThinking = mutableMapOf<Int, Pair<StringBuilder, StringBuilder>>()
     private val pendingRedactedThinking = mutableMapOf<Int, String>()
+    private val pendingCompaction = mutableMapOf<Int, StringBuilder>()
     private val completed = sortedMapOf<Int, MessageContent>()
 
+    private var inputTokens: Int? = null
+    private var cacheCreationInputTokens = 0
+    private var cacheReadInputTokens = 0
+    private var outputTokens: Int? = null
+
     fun accept(event: MessageResponseChunk): List<ProviderEvent> = when (event) {
+        is MessageStartResponseChunk -> {
+            rememberAnthropicUsage(event.message.usage)
+            emptyList()
+        }
+
+        is MessageDeltaResponseChunk -> {
+            rememberAnthropicUsage(
+                inputTokens = event.usage.inputTokens,
+                cacheCreationInputTokens = event.usage.cacheCreationInputTokens,
+                cacheReadInputTokens = event.usage.cacheReadInputTokens,
+                outputTokens = event.usage.outputTokens
+            )
+            emptyList()
+        }
+
         is ContentStartResponseChunk -> {
             when (event.contentBlock.type) {
                 ContentBlockType.TEXT -> pendingText[event.index] = StringBuilder(event.contentBlock.text.orEmpty())
@@ -160,6 +250,10 @@ class AnthropicEventAssembler {
                         .orEmpty()
                     pending[event.index] = PendingCall(callId, name, StringBuilder(initialInput))
                 }
+
+                ContentBlockType.COMPACTION -> pendingCompaction[event.index] = StringBuilder(
+                    event.contentBlock.content ?: event.contentBlock.text.orEmpty()
+                )
 
                 else -> Unit
             }
@@ -198,6 +292,10 @@ class AnthropicEventAssembler {
             pendingRedactedThinking.remove(event.index)?.let { data ->
                 completed[event.index] = RedactedThinkingContent(data)
             }
+            pendingCompaction.remove(event.index)?.let { content ->
+                completed[event.index] = CompactionContent(content.toString())
+                return emptyList()
+            }
             val call = pending.remove(event.index) ?: return emptyList()
             val events = toolCall(call.callId, call.name, call.arguments.toString())
             if (events.singleOrNull() is ProviderEvent.ToolCall) {
@@ -212,12 +310,41 @@ class AnthropicEventAssembler {
 
         is ErrorResponseChunk -> listOf(ProviderEvent.Failed(event.error.message))
 
-        MessageStopResponseChunk -> listOf(ProviderEvent.Completed)
+        MessageStopResponseChunk -> buildList {
+            providerUsage(contextInputTokens(), outputTokens)?.let(::add)
+            add(ProviderEvent.Completed)
+        }
 
         else -> emptyList()
     }
 
     fun replayContent(): List<MessageContent> = completed.values.toList()
+
+    private fun rememberAnthropicUsage(usage: Usage) {
+        rememberAnthropicUsage(
+            inputTokens = usage.inputTokens,
+            cacheCreationInputTokens = usage.cacheCreationInputTokens,
+            cacheReadInputTokens = usage.cacheReadInputTokens,
+            outputTokens = usage.outputTokens
+        )
+    }
+
+    private fun rememberAnthropicUsage(
+        inputTokens: Int? = null,
+        cacheCreationInputTokens: Int? = null,
+        cacheReadInputTokens: Int? = null,
+        outputTokens: Int? = null
+    ) {
+        if (inputTokens != null) this.inputTokens = inputTokens
+        if (cacheCreationInputTokens != null) this.cacheCreationInputTokens = cacheCreationInputTokens
+        if (cacheReadInputTokens != null) this.cacheReadInputTokens = cacheReadInputTokens
+        if (outputTokens != null) this.outputTokens = outputTokens
+    }
+
+    private fun contextInputTokens(): Int? {
+        val input = inputTokens ?: return null
+        return input + cacheCreationInputTokens + cacheReadInputTokens
+    }
 }
 
 object GeminiEventMapper {
@@ -234,6 +361,8 @@ object GeminiEventMapper {
         }
         return events
     }
+
+    fun usage(response: GenerateContentResponse): ProviderEvent.Usage? = response.usageMetadata.toProviderUsage()
 }
 
 private fun toolCall(callId: String, name: String, arguments: String): List<ProviderEvent> = try {
@@ -245,4 +374,32 @@ private fun toolCall(callId: String, name: String, arguments: String): List<Prov
     }
 } catch (_: Exception) {
     listOf(ProviderEvent.Failed("Tool arguments were not valid JSON."))
+}
+
+internal fun providerUsage(inputTokens: Int?, outputTokens: Int?): ProviderEvent.Usage? {
+    if (inputTokens == null || outputTokens == null) return null
+    return ProviderEvent.Usage(inputTokens, outputTokens)
+}
+
+internal fun ResponseUsage?.toProviderUsage(): ProviderEvent.Usage? = providerUsage(this?.inputTokens, this?.outputTokens)
+
+internal fun ChatCompletionUsage?.toProviderUsage(): ProviderEvent.Usage? = providerUsage(this?.promptTokens, this?.completionTokens)
+
+internal fun GroqUsage?.toProviderUsage(): ProviderEvent.Usage? {
+    val usage = this ?: return null
+    val input = usage.promptTokens ?: return null
+    return providerUsage(
+        input + (usage.cacheCreationInputTokens ?: 0) + (usage.cacheReadInputTokens ?: 0),
+        usage.completionTokens
+    )
+}
+
+internal fun UsageMetadata?.toProviderUsage(): ProviderEvent.Usage? {
+    val metadata = this ?: return null
+    val input = metadata.promptTokenCount ?: return null
+    if (metadata.candidatesTokenCount == null && metadata.thoughtsTokenCount == null) return null
+    return ProviderEvent.Usage(
+        input,
+        (metadata.candidatesTokenCount ?: 0) + (metadata.thoughtsTokenCount ?: 0)
+    )
 }

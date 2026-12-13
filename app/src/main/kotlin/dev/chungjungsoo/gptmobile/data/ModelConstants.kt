@@ -21,6 +21,8 @@ object ModelConstants {
     val ollamaModels = linkedSetOf(OLLAMA_DEFAULT_MODEL)
 
     const val OPENAI_API_URL = "https://api.openai.com/v1/"
+
+    fun isOfficialOpenAiApiUrl(apiUrl: String): Boolean = apiUrl.trimEnd('/') == OPENAI_API_URL.trimEnd('/')
     const val ANTHROPIC_API_URL = "https://api.anthropic.com/v1/"
     const val GOOGLE_API_URL = "https://generativelanguage.googleapis.com/"
     const val GROQ_API_URL = "https://api.groq.com/openai/v1/"
@@ -53,6 +55,7 @@ object ModelConstants {
         ClientType.OLLAMA -> "Ollama"
         ClientType.OPENROUTER -> "OpenRouter"
         ClientType.CUSTOM -> ""
+        ClientType.LITERT_LM -> "Local"
     }
 
     fun defaultApiUrl(clientType: ClientType): String = when (clientType) {
@@ -63,6 +66,7 @@ object ModelConstants {
         ClientType.OLLAMA -> OLLAMA_API_URL
         ClientType.OPENROUTER -> OPENROUTER_API_URL
         ClientType.CUSTOM -> ""
+        ClientType.LITERT_LM -> ""
     }
 
     fun defaultModel(clientType: ClientType): String = when (clientType) {
@@ -73,6 +77,7 @@ object ModelConstants {
         ClientType.OLLAMA -> OLLAMA_DEFAULT_MODEL
         ClientType.OPENROUTER -> OPENROUTER_DEFAULT_MODEL
         ClientType.CUSTOM -> ""
+        ClientType.LITERT_LM -> ""
     }
 
     const val ANTHROPIC_MAXIMUM_TOKEN = 4096

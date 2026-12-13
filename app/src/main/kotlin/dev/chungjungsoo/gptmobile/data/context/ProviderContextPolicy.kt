@@ -1,56 +1,27 @@
 package dev.chungjungsoo.gptmobile.data.context
 
+import dev.chungjungsoo.gptmobile.data.ModelConstants
+import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 
 data class ProviderContextPolicy(
-    val recentTurnWindow: Int,
-    val historicalImageTurnWindow: Int,
-    val maxInlineAttachmentBytes: Long? = null,
-    val preferProviderFileRefs: Boolean = false
+    val maxInlineAttachmentBytes: Long? = null
 ) {
     companion object {
         private const val INLINE_ATTACHMENT_LIMIT_BYTES = 12L * 1024 * 1024
 
-        fun forClientType(clientType: ClientType): ProviderContextPolicy = when (clientType) {
-            ClientType.OPENAI -> {
-                ProviderContextPolicy(
-                    recentTurnWindow = 10,
-                    historicalImageTurnWindow = 10,
-                    preferProviderFileRefs = true
-                )
-            }
+        fun forPlatform(platform: PlatformV2): ProviderContextPolicy = when {
+            platform.compatibleType == ClientType.OPENAI && ModelConstants.isOfficialOpenAiApiUrl(platform.apiUrl) ->
+                ProviderContextPolicy()
 
-            ClientType.ANTHROPIC -> {
-                ProviderContextPolicy(
-                    recentTurnWindow = 10,
-                    historicalImageTurnWindow = 10,
-                    preferProviderFileRefs = true
-                )
-            }
+            platform.compatibleType == ClientType.GROQ ||
+                platform.compatibleType == ClientType.OLLAMA ||
+                platform.compatibleType == ClientType.OPENROUTER ||
+                platform.compatibleType == ClientType.CUSTOM ||
+                platform.compatibleType == ClientType.OPENAI ->
+                ProviderContextPolicy(maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES)
 
-            ClientType.GOOGLE -> {
-                ProviderContextPolicy(
-                    recentTurnWindow = 10,
-                    historicalImageTurnWindow = 10,
-                    preferProviderFileRefs = true
-                )
-            }
-
-            ClientType.GROQ -> {
-                ProviderContextPolicy(
-                    recentTurnWindow = 8,
-                    historicalImageTurnWindow = 0,
-                    maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES
-                )
-            }
-
-            ClientType.OLLAMA, ClientType.OPENROUTER, ClientType.CUSTOM -> {
-                ProviderContextPolicy(
-                    recentTurnWindow = 6,
-                    historicalImageTurnWindow = 0,
-                    maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES
-                )
-            }
+            else -> ProviderContextPolicy()
         }
     }
 }

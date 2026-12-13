@@ -1,10 +1,15 @@
 package dev.chungjungsoo.gptmobile.data.repository
 
 import android.content.ContextWrapper
+import com.sun.net.httpserver.HttpServer
+import dev.chungjungsoo.gptmobile.data.ModelConstants
+import dev.chungjungsoo.gptmobile.data.agent.provider.LiteRtLmAdapter
 import dev.chungjungsoo.gptmobile.data.agent.tool.AgentToolResolver
 import dev.chungjungsoo.gptmobile.data.agent.tool.McpClientManager
 import dev.chungjungsoo.gptmobile.data.agent.tool.McpOAuthClient
 import dev.chungjungsoo.gptmobile.data.agent.tool.McpOAuthCoordinator
+import dev.chungjungsoo.gptmobile.data.catalog.CatalogCapabilities
+import dev.chungjungsoo.gptmobile.data.catalog.CatalogEntry
 import dev.chungjungsoo.gptmobile.data.context.ContextBuilder
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentToolBindingWithConnection
 import dev.chungjungsoo.gptmobile.data.database.dao.ToolConnectionDao
@@ -34,7 +39,12 @@ import dev.chungjungsoo.gptmobile.data.dto.openai.response.ChatFunctionDelta
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ChatToolCallDelta
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.Choice
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.Delta
+import dev.chungjungsoo.gptmobile.data.dto.openai.response.OutputTextDeltaEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponsesStreamEvent
+import dev.chungjungsoo.gptmobile.data.localruntime.FakeLocalRuntime
+import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntime
+import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntimeEvent
+import dev.chungjungsoo.gptmobile.data.localruntime.ScriptedToolInvocation
 import dev.chungjungsoo.gptmobile.data.model.ChatAttachment
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.model.GeminiSafetySettings
@@ -43,13 +53,17 @@ import dev.chungjungsoo.gptmobile.data.network.GoogleAPI
 import dev.chungjungsoo.gptmobile.data.network.GroqAPI
 import dev.chungjungsoo.gptmobile.data.network.NetworkClient
 import dev.chungjungsoo.gptmobile.data.network.OpenAIAPI
+import dev.chungjungsoo.gptmobile.data.network.OpenAIAPIImpl
 import dev.chungjungsoo.gptmobile.data.network.ProviderRequestConfig
 import dev.chungjungsoo.gptmobile.data.network.UploadedProviderFile
 import dev.chungjungsoo.gptmobile.data.security.SecretVault
+import dev.chungjungsoo.gptmobile.util.AttachmentPayloadCache
+import dev.chungjungsoo.gptmobile.util.FileUtils
 import io.ktor.client.engine.cio.CIO
 import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
+import java.net.InetSocketAddress
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -58,6 +72,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,6 +156,99 @@ class ChatRepositoryImplTest {
         assertEquals(1, groqAPI.streamCalls)
         assertEquals(0, openAIAPI.streamChatCompletionCalls)
         assertEquals(8_192, groqAPI.lastRequest?.maxCompletionTokens)
+    }
+
+    @Test
+    fun `litert lm path uses local runtime and streams thinking and text`() = runBlocking {
+        val runtime = FakeLocalRuntime().apply {
+            scriptedEvents = listOf(
+                listOf(
+                    LocalRuntimeEvent.ThinkingDelta("plan"),
+                    LocalRuntimeEvent.TextDelta("hello"),
+                    LocalRuntimeEvent.Done
+                )
+            )
+        }
+        val repository = createRepository(
+            localRuntime = runtime,
+            localModelRepository = FakeLocalModelRepository(
+                downloadedPaths = mapOf("gemma3-1b-it" to "/models/gemma.litertlm")
+            )
+        )
+
+        val states = repository.completeChat(
+            userMessages = listOf(MessageV2(content = "Hi", platformType = null)),
+            assistantMessages = emptyList(),
+            platform = localPlatform(),
+            runId = "local-run"
+        ).toList()
+
+        assertEquals(
+            listOf(
+                ApiState.Loading,
+                ApiState.Notice(LiteRtLmAdapter.DEFAULT_LOADING_MODEL),
+                ApiState.Thinking("plan"),
+                ApiState.Success("hello"),
+                ApiState.Done
+            ),
+            states
+        )
+        assertEquals(listOf("Hi"), runtime.sendMessageCalls)
+        assertEquals(1, runtime.loadEngineCalls.size)
+    }
+
+    @Test
+    fun `litert lm tool capable run records engine owned tool calls on the timeline`() = runBlocking {
+        val runtime = FakeLocalRuntime().apply {
+            scriptedEvents = listOf(
+                listOf(
+                    LocalRuntimeEvent.TextDelta("before"),
+                    LocalRuntimeEvent.TextDelta("after"),
+                    LocalRuntimeEvent.Done
+                )
+            )
+            scriptedToolInvocations = listOf(
+                listOf(ScriptedToolInvocation("current_date", "{}"))
+            )
+        }
+        val traceDao = RecordingToolEventDao()
+        val repository = createRepository(
+            localRuntime = runtime,
+            localModelRepository = FakeLocalModelRepository(
+                downloadedPaths = mapOf("gemma3-1b-it" to "/models/gemma.litertlm")
+            ),
+            modelCatalogRepository = FakeModelCatalogRepository(
+                listOf(CatalogEntry(id = "gemma3-1b-it", capabilities = CatalogCapabilities(tools = true)))
+            ),
+            toolEventRecorder = ToolEventRecorder(traceDao.asDao())
+        )
+
+        val states = repository.completeChat(
+            userMessages = listOf(MessageV2(content = "Hi", platformType = null)),
+            assistantMessages = emptyList(),
+            platform = localPlatform(),
+            runId = "run-local-tool"
+        ).toList()
+
+        assertEquals(
+            listOf(
+                ApiState.Loading,
+                ApiState.Notice(LiteRtLmAdapter.DEFAULT_LOADING_MODEL),
+                ApiState.Success("before"),
+                ApiState.ToolCall(toolSequence = 0),
+                ApiState.Success("after"),
+                ApiState.Done
+            ),
+            states
+        )
+        assertEquals(1, runtime.sendMessageCalls.size)
+        assertEquals(listOf("current_date"), runtime.createConversationCalls.single().tools.map { it.name })
+        assertTrue(runtime.createConversationCalls.single().isConstrainedDecodingEnabled)
+        val event = traceDao.events.single()
+        assertEquals("run-local-tool", event.runId)
+        assertEquals("current_date", event.toolName)
+        assertEquals(ToolEventStatus.COMPLETED, event.status)
+        assertFalse(event.isError)
     }
 
     @Test
@@ -469,12 +580,197 @@ class ChatRepositoryImplTest {
         assertTrue(event.result.orEmpty().contains("missing credential"))
     }
 
+    @Test
+    fun `mid reply compaction continues completed tool work without replaying the request`() = runBlocking {
+        val requests = mutableListOf<ChatCompletionRequest>()
+        var normalRounds = 0
+        val api = object : OpenAIAPI by RecordingOpenAIAPI() {
+            override fun streamChatCompletion(request: ChatCompletionRequest, timeoutSeconds: Int, config: ProviderRequestConfig): Flow<ChatCompletionChunk> {
+                requests += request
+                val delta = if (request.tools.isNullOrEmpty()) {
+                    Delta(content = "current_date completed successfully. Continue the outstanding reply with this result.")
+                } else if (++normalRounds == 1) {
+                    Delta(
+                        content = "before " + "x".repeat(5000),
+                        toolCalls = listOf(ChatToolCallDelta(0, "call_once", function = ChatFunctionDelta("current_date", "{}")))
+                    )
+                } else {
+                    Delta(content = "Finished with the date.")
+                }
+                return flowOf(ChatCompletionChunk(choices = listOf(Choice(0, delta, finishReason = if (delta.toolCalls.isNullOrEmpty()) "stop" else "tool_calls"))))
+            }
+        }
+        val trace = RecordingToolEventDao()
+        val store = dev.chungjungsoo.gptmobile.data.context.InMemoryCompactionStore()
+        val repository = createRepository(openAIAPI = api, toolEventRecorder = ToolEventRecorder(trace.asDao()), contextLimit = 1000, compactionStore = store)
+        val states = repository.completeChat(
+            listOf(MessageV2(chatId = 60, content = "CALL-ONCE: get the current date", platformType = null)),
+            emptyList(),
+            customPlatform().copy(maxTokens = 128),
+            "mid-run"
+        ).toList()
+        assertFalse(states.toString(), states.any { it is ApiState.Error })
+        assertEquals(2, normalRounds)
+        assertEquals(1, trace.events.size)
+        val continuation = NetworkClient.openAIJson.encodeToString(ChatCompletionRequest.serializer(), requests.last())
+        assertTrue(continuation, continuation.contains("current_date completed"))
+        assertFalse(continuation.contains("CALL-ONCE"))
+        assertEquals(null, store.getCheckpoint(60, "custom-platform"))
+        assertTrue(states.contains(ApiState.Compaction(true)))
+    }
+
+    @Test
+    fun `nvidia image request uses chat completions and does not call the files api`() = runBlocking {
+        val image = tempImage()
+        AttachmentPayloadCache.put(image.absolutePath, FileUtils.EncodedImage("image/png", "aGVsbG8="))
+        try {
+            withGateway { apiUrl, requests, api ->
+                val states = createRepository(openAIAPI = api).completeChat(
+                    userMessages = listOf(imageMessage(image, "What is in this image?")),
+                    assistantMessages = emptyList(),
+                    platform = nvidiaPlatform(apiUrl),
+                    runId = "nvidia-image"
+                ).toList()
+
+                assertTrue(states.toString(), states.none { it is ApiState.Error })
+                assertTrue(requests.none { it.path.contains("/files") })
+                val generation = requests.single { it.path.endsWith("/chat/completions") }
+                val json = NetworkClient.openAIJson.parseToJsonElement(generation.body).jsonObject
+                assertEquals("nvidia/nemotron-3.5-super-vl-120b-a12b", json.getValue("model").jsonPrimitive.content)
+                val messages = json.getValue("messages").jsonArray
+                val system = messages.first { it.jsonObject.getValue("role").jsonPrimitive.content == "system" }.jsonObject
+                assertEquals("Your task is to answer my questions precisely.", system.getValue("content").jsonPrimitive.content)
+                val imagePart = messages
+                    .first { it.jsonObject.getValue("role").jsonPrimitive.content == "user" }
+                    .jsonObject
+                    .getValue("content")
+                    .jsonArray
+                    .map { it.jsonObject }
+                    .single { it.getValue("type").jsonPrimitive.content == "image_url" }
+                assertEquals(
+                    "data:image/png;base64,aGVsbG8=",
+                    imagePart.getValue("image_url").jsonObject.getValue("url").jsonPrimitive.content
+                )
+                assertTrue(states.contains(ApiState.Success("a sign")))
+            }
+        } finally {
+            AttachmentPayloadCache.remove(image.absolutePath)
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `nvidia text request stays on the responses endpoint`() = runBlocking {
+        withGateway { apiUrl, requests, api ->
+            val states = createRepository(openAIAPI = api).completeChat(
+                userMessages = listOf(MessageV2(content = "Hello", platformType = null)),
+                assistantMessages = emptyList(),
+                platform = nvidiaPlatform(apiUrl),
+                runId = "nvidia-text"
+            ).toList()
+
+            assertTrue(states.toString(), states.none { it is ApiState.Error })
+            assertTrue(requests.none { it.path.contains("/files") || it.path.endsWith("/chat/completions") })
+            val generation = requests.single { it.path.endsWith("/responses") }
+            assertTrue(generation.body.contains("\"content\":\"Hello\""))
+            assertTrue(states.contains(ApiState.Success("ok")))
+        }
+    }
+
+    @Test
+    fun `nvidia text follow-up after an image turn stays on chat completions`() = runBlocking {
+        val image = tempImage()
+        AttachmentPayloadCache.put(image.absolutePath, FileUtils.EncodedImage("image/png", "aGVsbG8="))
+        try {
+            withGateway { apiUrl, requests, api ->
+                val states = createRepository(openAIAPI = api).completeChat(
+                    userMessages = listOf(
+                        imageMessage(image, "What is in this image?"),
+                        MessageV2(content = "What colour is it?", platformType = null)
+                    ),
+                    assistantMessages = listOf(
+                        listOf(MessageV2(content = "A sign.", platformType = "nvidia")),
+                        emptyList()
+                    ),
+                    platform = nvidiaPlatform(apiUrl),
+                    runId = "nvidia-follow-up"
+                ).toList()
+
+                assertTrue(states.toString(), states.none { it is ApiState.Error })
+                assertEquals(listOf("/v1/chat/completions"), requests.map { it.path })
+                val messages = NetworkClient.openAIJson.parseToJsonElement(requests.single().body)
+                    .jsonObject
+                    .getValue("messages")
+                    .jsonArray
+                    .map { it.jsonObject }
+                assertEquals(
+                    listOf("system", "user", "assistant", "user"),
+                    messages.map { it.getValue("role").jsonPrimitive.content }
+                )
+                assertTrue(messages[0].getValue("content").jsonPrimitive.isString)
+                assertEquals(
+                    listOf("text", "image_url"),
+                    messages[1].getValue("content").jsonArray.map { it.jsonObject.getValue("type").jsonPrimitive.content }
+                )
+                assertEquals("A sign.", messages[2].getValue("content").jsonPrimitive.content)
+                assertEquals("What colour is it?", messages[3].getValue("content").jsonPrimitive.content)
+            }
+        } finally {
+            AttachmentPayloadCache.remove(image.absolutePath)
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `official openai image request still uploads a file and uses responses`() = runBlocking {
+        val openAIAPI = RecordingOpenAIAPI(
+            responseRounds = ArrayDeque(
+                listOf(flowOf(OutputTextDeltaEvent("item_1", 0, 0, "caption")))
+            )
+        )
+        val image = ChatAttachment(
+            localFilePath = "/tmp/official.png",
+            preparedFilePath = "/tmp/official.png",
+            displayName = "official.png",
+            mimeType = "image/png",
+            sizeBytes = 4
+        )
+
+        val states = createRepository(openAIAPI = openAIAPI).completeChat(
+            userMessages = listOf(
+                MessageV2(content = "Describe this", platformType = null, attachments = listOf(image))
+            ),
+            assistantMessages = emptyList(),
+            platform = PlatformV2(
+                uid = "openai",
+                name = "OpenAI",
+                compatibleType = ClientType.OPENAI,
+                apiUrl = ModelConstants.OPENAI_API_URL,
+                model = "gpt-5.6"
+            ),
+            runId = "openai-image"
+        ).toList()
+
+        assertTrue(states.toString(), states.none { it is ApiState.Error })
+        assertEquals(1, openAIAPI.uploadCount)
+        assertEquals(1, openAIAPI.streamResponsesCalls)
+        assertEquals(0, openAIAPI.streamChatCompletionCalls)
+        val encoded = NetworkClient.openAIJson.encodeToString(openAIAPI.responseRequests.single())
+        assertTrue(encoded.contains("\"file_id\":\"file-uploaded\""))
+        assertTrue(states.contains(ApiState.Success("caption")))
+    }
+
     private fun createRepository(
         groqAPI: GroqAPI = FakeGroqAPI(emptyFlow()),
         openAIAPI: OpenAIAPI = RecordingOpenAIAPI(),
         googleAPI: GoogleAPI = FakeGoogleAPI(),
         agentToolResolver: AgentToolResolver = emptyToolResolver(),
-        toolEventRecorder: ToolEventRecorder = ToolEventRecorder(proxy())
+        toolEventRecorder: ToolEventRecorder = ToolEventRecorder(proxy()),
+        localRuntime: LocalRuntime = FakeLocalRuntime(),
+        localModelRepository: LocalModelRepository = FakeLocalModelRepository(),
+        modelCatalogRepository: ModelCatalogRepository = FakeModelCatalogRepository(),
+        contextLimit: Int = 128_000,
+        compactionStore: dev.chungjungsoo.gptmobile.data.context.CompactionStore = dev.chungjungsoo.gptmobile.data.context.InMemoryCompactionStore()
     ): ChatRepositoryImpl = ChatRepositoryImpl(
         context = ContextWrapper(null),
         chatRoomDao = proxy(),
@@ -496,7 +792,15 @@ class ChatRepositoryImplTest {
         ),
         contextBuilder = ContextBuilder(),
         agentToolResolver = agentToolResolver,
-        toolEventRecorder = toolEventRecorder
+        toolEventRecorder = toolEventRecorder,
+        localRuntime = localRuntime,
+        localModelRepository = localModelRepository,
+        modelCatalogRepository = modelCatalogRepository,
+        deviceSocModel = "",
+        compactionStore = compactionStore,
+        remoteContextWindowLookup = dev.chungjungsoo.gptmobile.data.context.RemoteContextWindowLookup { platform ->
+            if (platform.compatibleType == dev.chungjungsoo.gptmobile.data.model.ClientType.LITERT_LM) null else contextLimit
+        }
     )
 
     private fun emptyToolResolver(): AgentToolResolver {
@@ -537,6 +841,84 @@ class ChatRepositoryImplTest {
         sexuallyExplicitSafetyThreshold = GeminiSafetySettings.BLOCK_ONLY_HIGH,
         dangerousContentSafetyThreshold = GeminiSafetySettings.BLOCK_NONE
     )
+
+    private fun localPlatform() = PlatformV2(
+        uid = "local-platform",
+        name = "Local",
+        compatibleType = ClientType.LITERT_LM,
+        apiUrl = "",
+        model = "gemma3-1b-it",
+        temperature = 1.0f,
+        topP = 0.95f,
+        topK = 40,
+        maxTokens = 1024,
+        accelerator = "gpu"
+    )
+
+    private fun tempImage(): File = File.createTempFile("nemotron", ".png").apply {
+        writeBytes(byteArrayOf(1, 2, 3, 4))
+        deleteOnExit()
+    }
+
+    private fun imageMessage(image: File, text: String) = MessageV2(
+        content = text,
+        platformType = null,
+        attachments = listOf(
+            ChatAttachment(
+                localFilePath = image.absolutePath,
+                preparedFilePath = image.absolutePath,
+                displayName = "photo.png",
+                mimeType = "image/png",
+                sizeBytes = image.length()
+            )
+        )
+    )
+
+    private fun nvidiaPlatform(apiUrl: String) = PlatformV2(
+        uid = "nvidia",
+        name = "NVIDIA",
+        compatibleType = ClientType.OPENAI,
+        apiUrl = apiUrl,
+        token = "test-key",
+        model = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        systemPrompt = "Your task is to answer my questions precisely."
+    )
+
+    private suspend fun withGateway(
+        block: suspend (apiUrl: String, requests: List<CapturedRequest>, api: OpenAIAPI) -> Unit
+    ) {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<CapturedRequest>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.use { String(it.readBytes(), Charsets.UTF_8) }
+            val path = exchange.requestURI.path
+            requests.add(CapturedRequest(path, body))
+            val generation = path.endsWith("/chat/completions") || path.endsWith("/responses")
+            val response = when {
+                path.endsWith("/chat/completions") ->
+                    "data: {\"id\":\"chat_1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a sign\"}}]}\n\ndata: [DONE]\n\n"
+
+                path.endsWith("/responses") ->
+                    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"item_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n"
+
+                else -> "404 page not found"
+            }
+            val bytes = response.toByteArray()
+            exchange.responseHeaders.set("Content-Type", if (generation) "text/event-stream" else "text/plain")
+            exchange.sendResponseHeaders(if (generation) 200 else 404, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val network = NetworkClient(CIO)
+        try {
+            block("http://127.0.0.1:${server.address.port}/v1/", requests, OpenAIAPIImpl(network))
+        } finally {
+            network().close()
+            server.stop(0)
+        }
+    }
+
+    private data class CapturedRequest(val path: String, val body: String)
 
     private fun customPlatform() = PlatformV2(
         uid = "custom-platform",
@@ -586,10 +968,14 @@ class ChatRepositoryImplTest {
     }
 
     private class RecordingOpenAIAPI(
-        private val chatRounds: ArrayDeque<Flow<ChatCompletionChunk>> = ArrayDeque()
+        private val chatRounds: ArrayDeque<Flow<ChatCompletionChunk>> = ArrayDeque(),
+        private val responseRounds: ArrayDeque<Flow<ResponsesStreamEvent>> = ArrayDeque()
     ) : OpenAIAPI {
         var streamChatCompletionCalls = 0
+        var streamResponsesCalls = 0
+        var uploadCount = 0
         val requests = mutableListOf<ChatCompletionRequest>()
+        val responseRequests = mutableListOf<ResponsesRequest>()
 
         override fun streamChatCompletion(
             request: ChatCompletionRequest,
@@ -605,16 +991,29 @@ class ChatRepositoryImplTest {
             request: ResponsesRequest,
             timeoutSeconds: Int,
             config: ProviderRequestConfig
-        ): Flow<ResponsesStreamEvent> = emptyFlow()
+        ): Flow<ResponsesStreamEvent> {
+            streamResponsesCalls += 1
+            responseRequests += request
+            return responseRounds.removeFirstOrNull() ?: emptyFlow()
+        }
 
         override suspend fun uploadFile(
             filePath: String,
             fileName: String,
             mimeType: String,
             config: ProviderRequestConfig
-        ): UploadedProviderFile = UploadedProviderFile(id = "file-uploaded", mimeType = mimeType)
+        ): UploadedProviderFile {
+            uploadCount += 1
+            return UploadedProviderFile(id = "file-uploaded", mimeType = mimeType)
+        }
 
         override suspend fun isFileAvailable(fileId: String, config: ProviderRequestConfig): Boolean = false
+
+        override suspend fun compactResponses(
+            request: dev.chungjungsoo.gptmobile.data.dto.openai.request.CompactResponsesRequest,
+            timeoutSeconds: Int,
+            config: ProviderRequestConfig
+        ) = dev.chungjungsoo.gptmobile.data.dto.openai.request.CompactResponsesResult()
     }
 
     private class FakeAnthropicAPI : AnthropicAPI {
