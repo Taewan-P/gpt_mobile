@@ -187,6 +187,57 @@ class AttachmentUploadCoordinatorTest {
         )
     }
 
+    @Test
+    fun `mistral rejects more than eight images and files over ten megabytes`() {
+        val coordinator = AttachmentUploadCoordinator(FakeOpenAIAPI(), FakeAnthropicAPI(), FakeGoogleAPI())
+        val images = List(AttachmentUploadCoordinator.MISTRAL_MAX_IMAGES + 1) { index ->
+            ChatAttachment(
+                localFilePath = "/no/such/$index.png",
+                preparedFilePath = "",
+                displayName = "$index.png",
+                mimeType = "image/png",
+                sizeBytes = 1
+            )
+        }
+        val tooMany = runCatching {
+            coordinator.validateMistralVisionLimits(
+                listOf(
+                    ConversationTurn(
+                        userMessage = MessageV2(content = "hi", platformType = null, attachments = images),
+                        assistantMessage = null,
+                        isCurrentTurn = true
+                    )
+                )
+            )
+        }.exceptionOrNull()
+        assertEquals("Mistral accepts at most 8 images per request.", tooMany?.message)
+
+        val oversized = runCatching {
+            coordinator.validateMistralVisionLimits(
+                listOf(
+                    ConversationTurn(
+                        userMessage = MessageV2(
+                            content = "hi",
+                            platformType = null,
+                            attachments = listOf(
+                                ChatAttachment(
+                                    localFilePath = "/no/such/big.png",
+                                    preparedFilePath = "",
+                                    displayName = "big.png",
+                                    mimeType = "image/png",
+                                    sizeBytes = AttachmentUploadCoordinator.MISTRAL_MAX_IMAGE_BYTES + 1
+                                )
+                            )
+                        ),
+                        assistantMessage = null,
+                        isCurrentTurn = true
+                    )
+                )
+            )
+        }.exceptionOrNull()
+        assertEquals("Mistral accepts images up to 10 MB.", oversized?.message)
+    }
+
     private class FakeOpenAIAPI(
         private val isAvailable: Boolean = false
     ) : OpenAIAPI {

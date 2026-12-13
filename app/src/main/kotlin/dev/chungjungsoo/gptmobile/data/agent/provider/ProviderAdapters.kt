@@ -237,7 +237,11 @@ internal fun openChatCompletionsSession(
     initialMessages: List<ChatMessage>,
     platform: PlatformV2
 ): AgentProviderSession {
-    val config = ProviderRequestConfig(platform.apiUrl, platform.token)
+    val config = ProviderRequestConfig(
+        apiUrl = platform.apiUrl,
+        token = platform.token,
+        mistralChatCompletions = platform.compatibleType == ClientType.MISTRAL
+    )
     return object : AgentProviderSession {
         override fun streamRound(
             tools: List<AgentToolDefinition>,

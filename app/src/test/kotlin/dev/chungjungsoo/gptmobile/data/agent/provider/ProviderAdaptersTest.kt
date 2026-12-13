@@ -337,7 +337,14 @@ class ProviderAdaptersTest {
         assertEquals("model-test", request.model)
         assertTrue(request.stream)
         assertEquals("weather", request.tools!!.single().function.name)
-        assertEquals(ProviderRequestConfig("https://provider.example/v1", "secret"), api.configs.single())
+        assertEquals(
+            ProviderRequestConfig(
+                apiUrl = "https://provider.example/v1",
+                token = "secret",
+                mistralChatCompletions = true
+            ),
+            api.configs.single()
+        )
     }
 
     @Test

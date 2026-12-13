@@ -488,6 +488,9 @@ class ChatRepositoryImpl @Inject constructor(
         contextTurns: List<ConversationTurn>,
         platform: PlatformV2
     ) {
+        if (platform.compatibleType == ClientType.MISTRAL) {
+            attachmentUploadCoordinator.validateMistralVisionLimits(contextTurns)
+        }
         val maxInlineBytes = ProviderContextPolicy.forPlatform(platform).maxInlineAttachmentBytes ?: return
         attachmentUploadCoordinator.validateInlineAttachmentBudget(contextTurns, maxInlineBytes)
     }
