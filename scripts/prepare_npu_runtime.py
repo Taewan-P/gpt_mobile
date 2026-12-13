@@ -6,6 +6,8 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -13,13 +15,34 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "third_party/npu/cache"
 
 
+def download_with_retry(url, destination):
+    delays = (0, 10, 20, 40, 60, 90)
+    request = urllib.request.Request(url, headers={"User-Agent": "gpt-mobile-npu-build"})
+    for attempt, delay in enumerate(delays, start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            return
+        except urllib.error.HTTPError as error:
+            retryable = error.code in {429, 500, 502, 503, 504}
+            if not retryable or attempt == len(delays):
+                raise
+            print(f"Download returned HTTP {error.code}; retry {attempt} of {len(delays) - 1}", flush=True)
+        except urllib.error.URLError:
+            if attempt == len(delays):
+                raise
+            print(f"Download failed; retry {attempt} of {len(delays) - 1}", flush=True)
+
+
 def fetch(name, url, digest):
     CACHE.mkdir(parents=True, exist_ok=True)
     target = CACHE / name
     if not target.exists():
         partial = target.with_suffix(target.suffix + ".part")
-        with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as output:
-            shutil.copyfileobj(response, output)
+        partial.unlink(missing_ok=True)
+        download_with_retry(url, partial)
         partial.replace(target)
     with target.open("rb") as source:
         actual = hashlib.file_digest(source, "sha256").hexdigest()

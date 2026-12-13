@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -11,6 +13,27 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "third_party/npu"
 QNN_SHA256 = "de56e38f90441eaf9cbb2d4f929968894f4a02b1c3717d4741e12d3a4ea1ff9e"
 QNN_URL = "https://repo.maven.apache.org/maven2/com/qualcomm/qti/qnn-runtime/2.47.0/qnn-runtime-2.47.0.aar"
+
+
+def download_with_retry(url: str, destination: Path):
+    delays = (0, 10, 20, 40, 60, 90)
+    request = urllib.request.Request(url, headers={"User-Agent": "gpt-mobile-npu-build"})
+    for attempt, delay in enumerate(delays, start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            return
+        except urllib.error.HTTPError as error:
+            retryable = error.code in {429, 500, 502, 503, 504}
+            if not retryable or attempt == len(delays):
+                raise
+            print(f"Download returned HTTP {error.code}; retry {attempt} of {len(delays) - 1}", flush=True)
+        except urllib.error.URLError:
+            if attempt == len(delays):
+                raise
+            print(f"Download failed; retry {attempt} of {len(delays) - 1}", flush=True)
 
 
 def fetch_verified(url: str, archive: Path, expected_sha256: str):
@@ -21,7 +44,7 @@ def fetch_verified(url: str, archive: Path, expected_sha256: str):
     partial = archive.with_suffix(archive.suffix + ".part")
     partial.unlink(missing_ok=True)
     try:
-        urllib.request.urlretrieve(url, partial)
+        download_with_retry(url, partial)
         if hashlib.sha256(partial.read_bytes()).hexdigest() != expected_sha256:
             raise ValueError("Downloaded archive checksum mismatch")
         partial.replace(archive)
