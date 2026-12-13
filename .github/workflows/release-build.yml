@@ -6,24 +6,32 @@ on:
     tags:
       - "*"
 
+permissions:
+  contents: read
+
 jobs:
+  # Builds the unsigned artifacts. This job runs Gradle but has no access to
+  # signing secrets and does not restore or save any build cache.
   build:
     name: Build Release APK
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Setup JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: "temurin"
           java-version: "17"
-          cache: "gradle"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
 
@@ -32,58 +40,109 @@ jobs:
           build_tools_list=$(sdkmanager --list | sed -n 's/.*\(build-tools;[0-9.][0-9.a-zA-Z-]*\).*/\1/p')
           stable_build_tools_list=$(echo "$build_tools_list" | grep -v "\-rc")
           latest_stable_version=$(echo "$stable_build_tools_list" | sort -V | tail -n 1)
-          latest_version_number=$(echo $latest_stable_version | sed 's/.*;//')
+          latest_version_number="${latest_stable_version##*;}"
           sdkmanager "$latest_stable_version"
-          echo "$ANDROID_SDK_ROOT/build-tools/$latest_version_number" >> $GITHUB_PATH
+          echo "$ANDROID_SDK_ROOT/build-tools/$latest_version_number" >> "$GITHUB_PATH"
 
-      - name: Build Unsigned Release APK
-        run: ./gradlew assembleRelease
+      - name: Build Unsigned Release APK and App Bundle
+        run: ./gradlew assembleRelease bundleRelease --no-daemon
 
-      - name: Build Unsigned Release App Bundle
-        run: ./gradlew bundleRelease
+      - name: Upload unsigned release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-release
+          path: |
+            ${{ github.workspace }}/app/build/outputs/apk/release/app-release-unsigned.apk
+            ${{ github.workspace }}/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+  # Signs the artifacts on a fresh runner. No repository code or Gradle runs
+  # here, so nothing from the build can reach the signing key.
+  sign:
+    name: Sign Release APK
+    needs: build
+    runs-on: macos-14
+    steps:
+      - name: Download unsigned release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-release
+          path: ${{ runner.temp }}/unsigned
+
+      # The artifact keeps paths relative to the common ancestor of the
+      # uploaded files (app/build/outputs), so it contains
+      # apk/release/app-release-unsigned.apk and bundle/release/app-release.aab.
+      - name: Check downloaded artifacts
+        run: |
+          ls -R "$RUNNER_TEMP/unsigned"
+          test -f "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk"
+          test -f "$RUNNER_TEMP/unsigned/bundle/release/app-release.aab"
+
+      - name: Setup JDK
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Latest Build Tools
+        run: |
+          build_tools_list=$(sdkmanager --list | sed -n 's/.*\(build-tools;[0-9.][0-9.a-zA-Z-]*\).*/\1/p')
+          stable_build_tools_list=$(echo "$build_tools_list" | grep -v "\-rc")
+          latest_stable_version=$(echo "$stable_build_tools_list" | sort -V | tail -n 1)
+          latest_version_number="${latest_stable_version##*;}"
+          sdkmanager "$latest_stable_version"
+          echo "$ANDROID_SDK_ROOT/build-tools/$latest_version_number" >> "$GITHUB_PATH"
 
       - name: Generate Signing Key
         env:
           KEYSTORE_B64: ${{ secrets.APP_KEYSTORE }}
         run: |
-          echo $KEYSTORE_B64 | base64 -d > keystore.jks
-          cp keystore.jks ${{ github.workspace }}/app/build/outputs/bundle/release/keystore.jks
-        working-directory: ${{ github.workspace }}/app/build/outputs/apk/release
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
 
       - name: Sign Release APK
         env:
           SIGNING_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          apksigner sign --ks keystore.jks --alignment-preserved true --ks-pass env:SIGNING_PASSWORD --out app-release.apk app-release-unsigned.apk
-        working-directory: ${{ github.workspace }}/app/build/outputs/apk/release
+          mkdir -p "$RUNNER_TEMP/signed"
+          apksigner sign --ks "$KEYSTORE_PATH" --alignment-preserved true --ks-pass env:SIGNING_PASSWORD --out "$RUNNER_TEMP/signed/app-release.apk" "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk"
 
       - name: Sign Release App Bundle
         env:
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIGNING_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore keystore.jks -keypass $SIGNING_PASSWORD -storepass $SIGNING_PASSWORD app-release.aab $SIGNING_KEY_ALIAS
-        working-directory: ${{ github.workspace }}/app/build/outputs/bundle/release
+          mkdir -p "$RUNNER_TEMP/signed"
+          cp "$RUNNER_TEMP/unsigned/bundle/release/app-release.aab" "$RUNNER_TEMP/signed/app-release.aab"
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore "$KEYSTORE_PATH" -storepass:env SIGNING_PASSWORD -keypass:env SIGNING_PASSWORD "$RUNNER_TEMP/signed/app-release.aab" "$SIGNING_KEY_ALIAS"
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/keystore.jks"
 
       - name: Create Job Summary
         run: |
-          unsigned_hash=$(md5 -q ./apk/release/app-release-unsigned.apk)
-          signed_hash=$(md5 -q ./apk/release/app-release.apk)
-          signed_aab_hash=$(md5 -q ./bundle/release/app-release.aab)
-          certificate_hash=$(apksigner verify --print-certs ./apk/release/app-release.apk | grep "SHA-256" | awk -F': ' '{print $2}')
-          echo "### Release Build Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Unsigned APK md5**: \`$unsigned_hash\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Signed APK md5**: \`$signed_hash\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Signed AAB md5**: \`$signed_aab_hash\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Certificate SHA-256**: \`$certificate_hash\`" >> $GITHUB_STEP_SUMMARY
-        working-directory: ${{ github.workspace }}/app/build/outputs
+          unsigned_hash=$(md5 -q "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk")
+          signed_hash=$(md5 -q "$RUNNER_TEMP/signed/app-release.apk")
+          signed_aab_hash=$(md5 -q "$RUNNER_TEMP/signed/app-release.aab")
+          certificate_hash=$(apksigner verify --print-certs "$RUNNER_TEMP/signed/app-release.apk" | grep "SHA-256" | awk -F': ' '{print $2}')
+          {
+            echo "### Release Build Results"
+            echo ""
+            echo "**Unsigned APK md5**: \`$unsigned_hash\`"
+            echo "**Signed APK md5**: \`$signed_hash\`"
+            echo "**Signed AAB md5**: \`$signed_aab_hash\`"
+            echo "**Certificate SHA-256**: \`$certificate_hash\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Signed APK
-        uses: actions/upload-artifact@v7
-        id: artifact-upload-step
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ github.sha }}
           path: |
-            ${{ github.workspace }}/app/build/outputs/apk/release/app-release.apk
-            ${{ github.workspace }}/app/build/outputs/bundle/release/app-release.aab
+            ${{ runner.temp }}/signed/app-release.apk
+            ${{ runner.temp }}/signed/app-release.aab
+          if-no-files-found: error

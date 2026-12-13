@@ -31,9 +31,11 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 
 class OpenAIAPIImpl @Inject constructor(
     private val networkClient: NetworkClient
@@ -46,7 +48,7 @@ class OpenAIAPIImpl @Inject constructor(
     ): UploadedProviderFile {
         val apiUrl = config.apiUrl
         val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}files" else "$apiUrl/files"
-        val responseBody = networkClient().preparePost(endpoint) {
+        return networkClient().preparePost(endpoint) {
             config.token?.let { bearerAuth(it) }
             setBody(
                 MultiPartFormDataContent(
@@ -63,14 +65,22 @@ class OpenAIAPIImpl @Inject constructor(
                     }
                 )
             )
-        }.body<String>()
-
-        val uploadResponse = NetworkClient.openAIJson.decodeFromString<OpenAIFileResponse>(responseBody)
-        return UploadedProviderFile(
-            id = uploadResponse.id,
-            mimeType = uploadResponse.mimeType ?: mimeType,
-            name = uploadResponse.filename
-        )
+        }.execute { response ->
+            val responseBody = response.body<String>()
+            if (!response.status.isSuccess()) {
+                throw IllegalStateException(openAiFailureMessage(response.status.value, responseBody))
+            }
+            val uploadResponse = try {
+                NetworkClient.openAIJson.decodeFromString<OpenAIFileResponse>(responseBody)
+            } catch (_: SerializationException) {
+                throw IllegalStateException("HTTP ${response.status.value}: $responseBody")
+            }
+            UploadedProviderFile(
+                id = uploadResponse.id,
+                mimeType = uploadResponse.mimeType ?: mimeType,
+                name = uploadResponse.filename
+            )
+        }
     }
 
     override suspend fun isFileAvailable(fileId: String, config: ProviderRequestConfig): Boolean {
@@ -92,80 +102,74 @@ class OpenAIAPIImpl @Inject constructor(
         timeoutSeconds: Int,
         config: ProviderRequestConfig
     ): Flow<ChatCompletionChunk> = flow {
-        try {
-            val apiUrl = config.apiUrl
-            val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}chat/completions" else "$apiUrl/chat/completions"
+        val apiUrl = config.apiUrl
+        val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}chat/completions" else "$apiUrl/chat/completions"
 
-            networkClient().preparePost(endpoint) {
-                retryGenerationRequest()
-                applyPlatformStreamingTimeout(timeoutSeconds)
-                contentType(ContentType.Application.Json)
-                setBody(NetworkClient.openAIJson.encodeToString(request))
-                accept(ContentType.Text.EventStream)
-                config.token?.let { bearerAuth(it) }
-            }.execute { response ->
-                if (!response.status.isSuccess()) {
-                    val errorBody = response.body<String>()
-                    throwIfToolDefinitionsRejected(response.status.value, !request.tools.isNullOrEmpty(), errorBody)
+        networkClient().preparePost(endpoint) {
+            retryGenerationRequest()
+            applyPlatformStreamingTimeout(timeoutSeconds)
+            contentType(ContentType.Application.Json)
+            setBody(NetworkClient.openAIJson.encodeToString(request))
+            accept(ContentType.Text.EventStream)
+            config.token?.let { bearerAuth(it) }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                val errorBody = response.body<String>()
+                throwIfToolDefinitionsRejected(response.status.value, !request.tools.isNullOrEmpty(), errorBody)
 
-                    val errorMessage = try {
-                        val errorResponse = NetworkClient.openAIJson.decodeFromString<OpenAIErrorResponse>(errorBody)
-                        errorResponse.error.message
-                    } catch (_: Exception) {
-                        "HTTP ${response.status.value}: $errorBody"
-                    }
+                val errorMessage = openAiFailureMessage(response.status.value, errorBody)
 
-                    emit(
-                        ChatCompletionChunk(
-                            error = ErrorDetail(
-                                message = errorMessage,
-                                type = "http_error",
-                                code = response.status.value.toString()
-                            )
+                emit(
+                    ChatCompletionChunk(
+                        error = ErrorDetail(
+                            message = errorMessage,
+                            type = "http_error",
+                            code = response.status.value.toString()
                         )
                     )
-                    return@execute
-                }
+                )
+                return@execute
+            }
 
-                // Success - read SSE stream
-                val channel = response.bodyAsChannel()
-                while (!channel.isClosedForRead) {
-                    val line = channel.readLine() ?: break
+            // Success - read SSE stream
+            val channel = response.bodyAsChannel()
+            while (!channel.isClosedForRead) {
+                val line = channel.readLine() ?: break
 
-                    if (line.startsWith("data: ")) {
-                        val data = line.removePrefix("data: ").trim()
-                        // OpenAI sends "[DONE]" as final message
-                        if (data == "[DONE]") break
+                if (line.startsWith("data: ")) {
+                    val data = line.removePrefix("data: ").trim()
+                    // OpenAI sends "[DONE]" as final message
+                    if (data == "[DONE]") break
 
-                        try {
-                            val chunk = NetworkClient.openAIJson.decodeFromString<ChatCompletionChunk>(data)
-                            emit(chunk)
-                        } catch (_: Exception) {
-                            // Skip malformed chunks
-                        }
+                    val chunk = try {
+                        NetworkClient.openAIJson.decodeFromString<ChatCompletionChunk>(data)
+                    } catch (_: SerializationException) {
+                        // Skip malformed chunks.
+                        continue
                     }
+                    emit(chunk)
                 }
             }
-        } catch (e: Exception) {
-            if (e is CancellationException || e is dev.chungjungsoo.gptmobile.data.agent.ToolDefinitionsRejectedException) throw e
-            val errorMessage = when (e) {
-                is java.net.UnknownHostException -> "Network error: Unable to resolve host."
-                is java.nio.channels.UnresolvedAddressException -> "Network error: Unable to resolve address. Check your internet connection."
-                is java.net.ConnectException -> "Network error: Connection refused. Check the API URL."
-                is HttpRequestTimeoutException -> "Request timed out."
-                is java.net.SocketTimeoutException -> "Response timed out while waiting for the next chunk."
-                is javax.net.ssl.SSLException -> "Network error: SSL/TLS connection failed."
-                else -> e.message ?: "Unknown network error"
-            }
-            emit(
-                ChatCompletionChunk(
-                    error = ErrorDetail(
-                        message = errorMessage,
-                        type = "network_error"
-                    )
+        }
+    }.catch { e ->
+        if (e !is Exception || e is CancellationException || e is dev.chungjungsoo.gptmobile.data.agent.ToolDefinitionsRejectedException) throw e
+        val errorMessage = when (e) {
+            is java.net.UnknownHostException -> "Network error: Unable to resolve host."
+            is java.nio.channels.UnresolvedAddressException -> "Network error: Unable to resolve address. Check your internet connection."
+            is java.net.ConnectException -> "Network error: Connection refused. Check the API URL."
+            is HttpRequestTimeoutException -> "Request timed out."
+            is java.net.SocketTimeoutException -> "Response timed out while waiting for the next chunk."
+            is javax.net.ssl.SSLException -> "Network error: SSL/TLS connection failed."
+            else -> e.message ?: "Unknown network error"
+        }
+        emit(
+            ChatCompletionChunk(
+                error = ErrorDetail(
+                    message = errorMessage,
+                    type = "network_error"
                 )
             )
-        }
+        )
     }.flowOn(Dispatchers.IO)
 
     override fun streamResponses(
@@ -182,69 +186,62 @@ class OpenAIAPIImpl @Inject constructor(
             )
         }
         return flow {
-            try {
-                val apiUrl = config.apiUrl
-                val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}responses" else "$apiUrl/responses"
+            val apiUrl = config.apiUrl
+            val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}responses" else "$apiUrl/responses"
 
-                networkClient().preparePost(endpoint) {
-                    retryGenerationRequest()
-                    applyPlatformStreamingTimeout(timeoutSeconds)
-                    contentType(ContentType.Application.Json)
-                    setBody(NetworkClient.openAIJson.encodeToString(request))
-                    accept(ContentType.Text.EventStream)
-                    config.token?.let { bearerAuth(it) }
-                }.execute { response ->
-                    if (!response.status.isSuccess()) {
-                        val errorBody = response.body<String>()
-                        throwIfToolDefinitionsRejected(response.status.value, !request.tools.isNullOrEmpty(), errorBody)
+            networkClient().preparePost(endpoint) {
+                retryGenerationRequest()
+                applyPlatformStreamingTimeout(timeoutSeconds)
+                contentType(ContentType.Application.Json)
+                setBody(NetworkClient.openAIJson.encodeToString(request))
+                accept(ContentType.Text.EventStream)
+                config.token?.let { bearerAuth(it) }
+            }.execute { response ->
+                if (!response.status.isSuccess()) {
+                    val errorBody = response.body<String>()
+                    throwIfToolDefinitionsRejected(response.status.value, !request.tools.isNullOrEmpty(), errorBody)
 
-                        val errorMessage = try {
-                            val errorResponse = NetworkClient.openAIJson.decodeFromString<OpenAIErrorResponse>(errorBody)
-                            errorResponse.error.message
-                        } catch (_: Exception) {
-                            "HTTP ${response.status.value}: $errorBody"
+                    val errorMessage = openAiFailureMessage(response.status.value, errorBody)
+
+                    emit(ResponseErrorEvent(message = errorMessage, code = response.status.value.toString()))
+                    return@execute
+                }
+
+                // Success - read SSE stream
+                val channel = response.bodyAsChannel()
+                while (!channel.isClosedForRead) {
+                    val line = channel.readLine() ?: break
+
+                    if (line.startsWith("data: ")) {
+                        val data = line.removePrefix("data: ").trim()
+                        if (data == "[DONE]") break
+
+                        val streamEvent = try {
+                            NetworkClient.openAIJson.decodeFromString<ResponsesStreamEvent>(data)
+                        } catch (_: SerializationException) {
+                            UnknownEvent
                         }
-
-                        emit(ResponseErrorEvent(message = errorMessage, code = response.status.value.toString()))
-                        return@execute
-                    }
-
-                    // Success - read SSE stream
-                    val channel = response.bodyAsChannel()
-                    while (!channel.isClosedForRead) {
-                        val line = channel.readLine() ?: break
-
-                        if (line.startsWith("data: ")) {
-                            val data = line.removePrefix("data: ").trim()
-                            if (data == "[DONE]") break
-
-                            try {
-                                val streamEvent = NetworkClient.openAIJson.decodeFromString<ResponsesStreamEvent>(data)
-                                emit(streamEvent)
-                            } catch (_: Exception) {
-                                emit(UnknownEvent)
-                            }
-                        }
+                        emit(streamEvent)
                     }
                 }
-            } catch (e: Exception) {
-                if (e is CancellationException || e is dev.chungjungsoo.gptmobile.data.agent.ToolDefinitionsRejectedException) throw e
-                val errorMessage = when (e) {
-                    is java.net.UnknownHostException -> "Network error: Unable to resolve host."
-                    is java.nio.channels.UnresolvedAddressException -> "Network error: Unable to resolve address. Check your internet connection."
-                    is java.net.ConnectException -> "Network error: Connection refused. Check the API URL."
-                    is HttpRequestTimeoutException -> "Request timed out."
-                    is java.net.SocketTimeoutException -> "Response timed out while waiting for the next chunk."
-                    is javax.net.ssl.SSLException -> "Network error: SSL/TLS connection failed."
-                    else -> e.message ?: "Unknown network error"
-                }
-                emit(
-                    ResponseErrorEvent(
-                        message = errorMessage,
-                        code = "network_error"
-                    )
-                )
             }
+        }.catch { e ->
+            if (e !is Exception || e is CancellationException || e is dev.chungjungsoo.gptmobile.data.agent.ToolDefinitionsRejectedException) throw e
+            val errorMessage = when (e) {
+                is java.net.UnknownHostException -> "Network error: Unable to resolve host."
+                is java.nio.channels.UnresolvedAddressException -> "Network error: Unable to resolve address. Check your internet connection."
+                is java.net.ConnectException -> "Network error: Connection refused. Check the API URL."
+                is HttpRequestTimeoutException -> "Request timed out."
+                is java.net.SocketTimeoutException -> "Response timed out while waiting for the next chunk."
+                is javax.net.ssl.SSLException -> "Network error: SSL/TLS connection failed."
+                else -> e.message ?: "Unknown network error"
+            }
+            emit(
+                ResponseErrorEvent(
+                    message = errorMessage,
+                    code = "network_error"
+                )
+            )
         }.flowOn(Dispatchers.IO)
     }
 
@@ -255,14 +252,29 @@ class OpenAIAPIImpl @Inject constructor(
     ): CompactResponsesResult {
         val apiUrl = config.apiUrl
         val endpoint = if (apiUrl.endsWith("/")) "${apiUrl}responses/compact" else "$apiUrl/responses/compact"
-        val responseBody = networkClient().preparePost(endpoint) {
+        return networkClient().preparePost(endpoint) {
             retryGenerationRequest()
             applyPlatformStreamingTimeout(timeoutSeconds)
             contentType(ContentType.Application.Json)
             setBody(NetworkClient.openAIJson.encodeToString(request))
             config.token?.let { bearerAuth(it) }
-        }.body<String>()
-        return NetworkClient.openAIJson.decodeFromString(responseBody)
+        }.execute { response ->
+            val responseBody = response.body<String>()
+            if (!response.status.isSuccess()) {
+                throw IllegalStateException(openAiFailureMessage(response.status.value, responseBody))
+            }
+            try {
+                NetworkClient.openAIJson.decodeFromString<CompactResponsesResult>(responseBody)
+            } catch (_: SerializationException) {
+                throw IllegalStateException("HTTP ${response.status.value}: $responseBody")
+            }
+        }
+    }
+
+    private fun openAiFailureMessage(statusCode: Int, errorBody: String): String = try {
+        NetworkClient.openAIJson.decodeFromString<OpenAIErrorResponse>(errorBody).error.message
+    } catch (_: Exception) {
+        "HTTP $statusCode: $errorBody"
     }
 }
 

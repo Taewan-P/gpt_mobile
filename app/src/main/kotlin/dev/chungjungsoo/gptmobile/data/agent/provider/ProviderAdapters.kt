@@ -19,6 +19,7 @@ import dev.chungjungsoo.gptmobile.data.dto.anthropic.common.ToolUseContent
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.request.AnthropicTool
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.request.InputMessage
 import dev.chungjungsoo.gptmobile.data.dto.anthropic.request.MessageRequest
+import dev.chungjungsoo.gptmobile.data.dto.anthropic.request.OutputConfig
 import dev.chungjungsoo.gptmobile.data.dto.google.common.Content
 import dev.chungjungsoo.gptmobile.data.dto.google.common.FunctionCall
 import dev.chungjungsoo.gptmobile.data.dto.google.common.FunctionResponse
@@ -31,7 +32,6 @@ import dev.chungjungsoo.gptmobile.data.dto.google.request.GoogleFunctionCallingC
 import dev.chungjungsoo.gptmobile.data.dto.google.request.GoogleTool
 import dev.chungjungsoo.gptmobile.data.dto.google.request.GoogleToolConfig
 import dev.chungjungsoo.gptmobile.data.dto.google.request.SafetySetting
-import dev.chungjungsoo.gptmobile.data.dto.google.request.ThinkingConfig as GoogleThinkingConfig
 import dev.chungjungsoo.gptmobile.data.dto.groq.request.GroqChatCompletionRequest
 import dev.chungjungsoo.gptmobile.data.dto.openai.common.Role as OpenAIRole
 import dev.chungjungsoo.gptmobile.data.dto.openai.common.TextContent as OpenAITextContent
@@ -41,11 +41,12 @@ import dev.chungjungsoo.gptmobile.data.dto.openai.request.ChatFunctionTool
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ChatMessage
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ChatToolCall
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.OpaqueResponseInput
-import dev.chungjungsoo.gptmobile.data.dto.openai.request.ReasoningConfig
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseFunctionCallInput
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseFunctionCallOutput
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseFunctionTool
+import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseInputContent
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseInputItem
+import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponseInputMessage
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponsesRequest
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseCompletedEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseCreatedEvent
@@ -53,6 +54,11 @@ import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseFailedEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseInProgressEvent
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.model.GeminiSafetySettings
+import dev.chungjungsoo.gptmobile.data.model.ThinkingEffort
+import dev.chungjungsoo.gptmobile.data.model.googleThinkingConfig
+import dev.chungjungsoo.gptmobile.data.model.openAIChatReasoningFields
+import dev.chungjungsoo.gptmobile.data.model.openAiResponsesReasoning
+import dev.chungjungsoo.gptmobile.data.model.requestThinkingEffort
 import dev.chungjungsoo.gptmobile.data.network.AnthropicAPI
 import dev.chungjungsoo.gptmobile.data.network.GoogleAPI
 import dev.chungjungsoo.gptmobile.data.network.GroqAPI
@@ -90,18 +96,25 @@ class OpenAIResponsesAdapter @Inject constructor(
                 ModelCapacityResolver.supportsResumableReplies(platform),
             onUnconfirmedRemoteCancellation = onUnconfirmedRemoteCancellation
         )
+        val chainPreviousResponse = ModelCapacityResolver.supportsPreviousResponseChaining(platform)
         var previousResponseId: String? = null
+        // A replayed round has to carry the text the model wrote before its tool calls;
+        // a chained round gets it from the stored response instead.
+        val assistantTextByRound = mutableMapOf<Int, String>()
         return object : AgentProviderSession {
             override fun streamRound(
                 tools: List<AgentToolDefinition>,
                 exchanges: List<AgentToolExchange>
             ): Flow<ProviderEvent> = flow {
+                val reasoning = openAiResponsesReasoning(platform)
                 val request = ResponsesRequest(
                     model = platform.model,
                     input = when {
                         exchanges.isEmpty() -> initialInput
 
-                        previousResponseId == null -> initialInput + exchanges.flatMap { it.toResponseItems() }
+                        previousResponseId == null -> initialInput + exchanges.flatMapIndexed { index, exchange ->
+                            exchange.toResponseItems(assistantTextByRound[index])
+                        }
 
                         else -> exchanges.last().results.map { result ->
                             ResponseFunctionCallOutput(result.callId, result.modelText())
@@ -110,9 +123,9 @@ class OpenAIResponsesAdapter @Inject constructor(
                     stream = true,
                     instructions = (prepared?.instructions ?: platform.systemPrompt)?.takeIf { it.isNotBlank() },
                     maxOutputTokens = resolvedOutputTokenCap(platform, tools.isNotEmpty()),
-                    temperature = if (platform.reasoning) null else platform.temperature,
-                    topP = if (platform.reasoning) null else platform.topP,
-                    reasoning = if (platform.reasoning) ReasoningConfig(effort = "medium", summary = "auto") else null,
+                    temperature = if (reasoning == null) platform.temperature else null,
+                    topP = if (reasoning == null) platform.topP else null,
+                    reasoning = reasoning,
                     previousResponseId = previousResponseId,
                     tools = tools.takeIf { it.isNotEmpty() }?.map { definition ->
                         ResponseFunctionTool(definition.name, definition.description, definition.inputSchema)
@@ -121,12 +134,14 @@ class OpenAIResponsesAdapter @Inject constructor(
                 val assembler = OpenAIResponsesEventAssembler()
                 var failed = false
                 api.streamResponses(request, platform.timeout, config).collect { event ->
-                    when (event) {
-                        is ResponseCreatedEvent -> previousResponseId = event.response.id
-                        is ResponseInProgressEvent -> previousResponseId = event.response.id
-                        is ResponseCompletedEvent -> previousResponseId = event.response.id
-                        is ResponseFailedEvent -> previousResponseId = event.response.id
-                        else -> Unit
+                    if (chainPreviousResponse) {
+                        when (event) {
+                            is ResponseCreatedEvent -> previousResponseId = event.response.id
+                            is ResponseInProgressEvent -> previousResponseId = event.response.id
+                            is ResponseCompletedEvent -> previousResponseId = event.response.id
+                            is ResponseFailedEvent -> previousResponseId = event.response.id
+                            else -> Unit
+                        }
                     }
                     assembler.accept(event).forEach { mapped ->
                         when (mapped) {
@@ -140,6 +155,12 @@ class OpenAIResponsesAdapter @Inject constructor(
                             else -> emit(mapped)
                         }
                     }
+                }
+                val roundText = assembler.replayText()
+                if (roundText.isBlank()) {
+                    assistantTextByRound.remove(exchanges.size)
+                } else {
+                    assistantTextByRound[exchanges.size] = roundText
                 }
                 if (!failed) emit(ProviderEvent.Completed)
             }
@@ -223,16 +244,21 @@ internal fun openChatCompletionsSession(
             exchanges: List<AgentToolExchange>
         ): Flow<ProviderEvent> = flow {
             val messages = initialMessages + exchanges.flatMap { it.toChatMessages() }
+            val requestTools = tools.takeIf { it.isNotEmpty() }?.map { definition ->
+                ChatFunctionTool(definition.name, definition.description, definition.inputSchema)
+            }
+            val reasoningFields = openAIChatReasoningFields(platform)
+            val lockSampling = platform.compatibleType == ClientType.OPENAI && reasoningFields.reasoningEffort != null
             val request = ChatCompletionRequest(
                 model = platform.model,
                 messages = messages,
                 stream = platform.stream,
-                temperature = platform.temperature,
-                topP = platform.topP,
+                temperature = if (lockSampling) null else platform.temperature,
+                topP = if (lockSampling) null else platform.topP,
                 maxTokens = resolvedOutputTokenCap(platform, tools.isNotEmpty()),
-                tools = tools.takeIf { it.isNotEmpty() }?.map { definition ->
-                    ChatFunctionTool(definition.name, definition.description, definition.inputSchema)
-                }
+                reasoningEffort = reasoningFields.reasoningEffort,
+                reasoning = reasoningFields.reasoning,
+                tools = requestTools
             )
             val assembler = ChatCompletionsEventAssembler()
             var failed = false
@@ -246,7 +272,7 @@ internal fun openChatCompletionsSession(
                     chunk.choices.orEmpty().forEach { choice ->
                         assembler.accept(
                             content = choice.delta.content,
-                            reasoning = choice.delta.reasoning,
+                            reasoning = choice.delta.reasoning ?: choice.delta.reasoningContent,
                             toolCalls = choice.delta.toolCalls,
                             finishReason = choice.finishReason
                         ).forEach { emit(it) }
@@ -278,10 +304,12 @@ class AnthropicMessagesAdapter @Inject constructor(
                 tools: List<AgentToolDefinition>,
                 exchanges: List<AgentToolExchange>
             ): Flow<ProviderEvent> = flow {
+                val effort = requestThinkingEffort(platform)
                 val thinkingPolicy = anthropicThinkingPolicy(
                     model = platform.model,
                     reasoningEnabled = platform.reasoning,
-                    hasTools = tools.isNotEmpty()
+                    hasTools = tools.isNotEmpty(),
+                    effort = effort ?: ThinkingEffort.DEFAULT
                 )
                 val isThinkingActive = thinkingPolicy.config?.type?.let { it != "disabled" } == true
                 val request = MessageRequest(
@@ -295,6 +323,7 @@ class AnthropicMessagesAdapter @Inject constructor(
                     temperature = if (isThinkingActive) null else platform.temperature,
                     topP = if (isThinkingActive) null else platform.topP,
                     thinking = thinkingPolicy.config,
+                    outputConfig = effort?.let { thinkingPolicy.outputEffort?.let { value -> OutputConfig(effort = value) } },
                     tools = tools.takeIf { it.isNotEmpty() }?.map { definition ->
                         AnthropicTool(definition.name, definition.description, definition.inputSchema)
                     }
@@ -415,7 +444,7 @@ class GeminiAdapter @Inject constructor(
                         temperature = platform.temperature,
                         topP = platform.topP,
                         maxOutputTokens = resolvedOutputTokenCap(platform, tools.isNotEmpty()),
-                        thinkingConfig = if (platform.reasoning) GoogleThinkingConfig(includeThoughts = true) else null
+                        thinkingConfig = googleThinkingConfig(platform)
                     ),
                     systemInstruction = platform.systemPrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
                         Content(parts = listOf(Part.text(prompt)))
@@ -515,7 +544,11 @@ private fun AgentToolExchange.toAnthropicMessages(assistantContent: List<Message
     )
 )
 
-private fun AgentToolExchange.toResponseItems(): List<ResponseInputItem> = calls.map { call ->
+// Replayed calls carry no item id. OpenAI rejects a function_call that names its fc_ id unless the
+// reasoning item it came with is replayed too, and that item cannot be rebuilt from the stream.
+private fun AgentToolExchange.toResponseItems(assistantText: String?): List<ResponseInputItem> = listOfNotNull(
+    assistantText?.let { text -> ResponseInputMessage(role = "assistant", content = ResponseInputContent.text(text)) }
+) + calls.map { call ->
     ResponseFunctionCallInput(
         callId = call.callId,
         name = call.name,
@@ -596,6 +629,7 @@ private fun createGroqChatCompletionRequest(
     platform: PlatformV2
 ): GroqChatCompletionRequest {
     val isGptOssModel = platform.model.contains("gpt-oss", ignoreCase = true)
+    val reasoningEffort = requestThinkingEffort(platform)?.storageValue
     return GroqChatCompletionRequest(
         model = platform.model,
         messages = messages,
@@ -603,8 +637,9 @@ private fun createGroqChatCompletionRequest(
         temperature = platform.temperature,
         topP = platform.topP,
         maxCompletionTokens = resolvedOutputTokenCap(platform),
-        reasoningEffort = if (platform.reasoning && isGptOssModel) "medium" else null,
+        reasoningEffort = reasoningEffort,
         reasoningFormat = when {
+            reasoningEffort != null -> null
             platform.reasoning && !isGptOssModel -> "parsed"
             !platform.reasoning && !isGptOssModel -> "hidden"
             else -> null
