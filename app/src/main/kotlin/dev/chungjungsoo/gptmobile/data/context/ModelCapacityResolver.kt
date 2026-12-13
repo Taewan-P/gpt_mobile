@@ -30,7 +30,11 @@ open class ModelCapacityResolver(
     private val lookupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private val storeLocks = Array(STORE_LOCK_STRIPES) { Mutex() }
-    private val lookups = ConcurrentHashMap<ModelCapacityCache.Key, Deferred<Int?>>()
+    private val lookups = ConcurrentHashMap<ModelCapacityCache.Key, PendingLookup>()
+
+    // A lookup belongs to the cache generation it started in. After a profile edit a send starts a
+    // new lookup instead of joining one that may still carry the old token.
+    private class PendingLookup(val generation: Long, val result: Deferred<Int?>)
 
     /** Waits for a provider lookup to finish, up to [REMOTE_LOOKUP_LIMIT_MS]. */
     open suspend fun resolve(platform: PlatformV2): ModelCapacityResolution = resolveWithin(platform, waitMillis = null) ?: unknown(platform)
@@ -100,8 +104,8 @@ open class ModelCapacityResolver(
 
     private fun remoteLookupFor(platform: PlatformV2): Deferred<Int?> {
         val key = ModelCapacityCache.Key.of(platform)
-        lookups[key]?.let { return it }
         val generation = hostedCache.generation()
+        lookups[key]?.takeIf { it.generation == generation }?.let { return it.result }
         val lookup = lookupScope.async(start = CoroutineStart.LAZY) {
             val detected = try {
                 withTimeoutOrNull(REMOTE_LOOKUP_LIMIT_MS) { remoteLookup.lookup(platform) }?.takeIf { it > 0 }
@@ -113,12 +117,13 @@ open class ModelCapacityResolver(
             recordLookup(platform, detected, generation)
             detected
         }
-        val existing = lookups.putIfAbsent(key, lookup)
-        if (existing != null) {
+        val pending = PendingLookup(generation, lookup)
+        val shared = checkNotNull(lookups.compute(key) { _, existing -> existing?.takeIf { it.generation == generation } ?: pending })
+        if (shared !== pending) {
             lookup.cancel()
-            return existing
+            return shared.result
         }
-        lookup.invokeOnCompletion { lookups.remove(key, lookup) }
+        lookup.invokeOnCompletion { lookups.remove(key, pending) }
         lookup.start()
         return lookup
     }

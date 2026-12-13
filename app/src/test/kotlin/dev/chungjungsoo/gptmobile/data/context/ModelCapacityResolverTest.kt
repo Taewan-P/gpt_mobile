@@ -269,6 +269,36 @@ class ModelCapacityResolverTest {
     }
 
     @Test
+    fun `a send after a profile edit starts a new lookup instead of joining the old one`() = runTest {
+        var lookups = 0
+        val staleAnswer = CompletableDeferred<Int?>()
+        val cache = ModelCapacityCache { testScheduler.currentTime }
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                if (lookups == 1) staleAnswer.await() else 131072
+            },
+            hostedCache = cache,
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        // The user fixes the profile's token while the first lookup is still waiting.
+        cache.invalidatePlatform(platform.uid)
+        val fresh = resolver.resolveForDraft(platform) as ModelCapacityResolution.Known
+        staleAnswer.complete(null)
+        runCurrent()
+
+        assertEquals(131072, fresh.capacity.effectiveContextWindowTokens)
+        assertEquals(2, lookups)
+        assertTrue(resolver.resolve(platform) is ModelCapacityResolution.Known)
+    }
+
+    @Test
     fun `context dialog shows the detected window next to a saved override`() = runTest {
         val store = InMemoryCompactionStore()
         val resolver = ModelCapacityResolver(
