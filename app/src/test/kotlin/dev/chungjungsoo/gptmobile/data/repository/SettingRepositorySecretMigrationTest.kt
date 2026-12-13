@@ -1,5 +1,8 @@
 package dev.chungjungsoo.gptmobile.data.repository
 
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacity
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution
 import dev.chungjungsoo.gptmobile.data.database.dao.ChatPlatformModelV2Dao
 import dev.chungjungsoo.gptmobile.data.database.dao.PlatformV2Dao
 import dev.chungjungsoo.gptmobile.data.database.entity.ChatPlatformModelV2
@@ -201,12 +204,12 @@ class SettingRepositorySecretMigrationTest {
     @Test
     fun `updating or deleting a platform drops its cached context window`() = runBlocking {
         val dao = FakePlatformV2Dao(mutableListOf(testPlatform(token = "secret")))
-        val cache = dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache()
+        val cache = ModelCapacityCache()
         val platform = dao.platforms.single()
         cache.put(
             platform,
-            dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Known(
-                dev.chungjungsoo.gptmobile.data.context.ModelCapacity(
+            ModelCapacityResolution.Known(
+                ModelCapacity(
                     platformUid = platform.uid,
                     endpoint = platform.apiUrl,
                     model = platform.model,
@@ -227,8 +230,8 @@ class SettingRepositorySecretMigrationTest {
         assertNull(cache.get(platform))
         cache.put(
             platform.copy(model = "gpt-5.1"),
-            dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Known(
-                dev.chungjungsoo.gptmobile.data.context.ModelCapacity(
+            ModelCapacityResolution.Known(
+                ModelCapacity(
                     platformUid = platform.uid,
                     endpoint = platform.apiUrl,
                     model = "gpt-5.1",

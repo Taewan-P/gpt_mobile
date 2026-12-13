@@ -626,6 +626,10 @@
     <string name="chat_resumable_replies">Resumable replies</string>
     <string name="chat_resumable_replies_description">Let this provider continue generating during a connection drop. Response state is temporarily kept by the provider and is not compatible with Zero Data Retention.</string>
     <string name="chat_context_load_failed">Could not load this model’s context settings.</string>
+    <string name="chat_context_window_required">Enter this model’s context window before continuing.</string>
+    <string name="chat_send_failed">Could not send this message.</string>
+    <string name="chat_send_too_large">This message is too large for this model’s context window.</string>
+    <string name="chat_send_no_platform">Select a platform before sending.</string>
     <string name="chat_context_save_failed">Could not save context settings.</string>
     <string name="chat_context_compacting">Compacting conversation…</string>
     <string name="chat_context_choose_platform">Choose a platform</string>

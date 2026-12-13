@@ -6,10 +6,16 @@ import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.localruntime.resolvedEngineMaxTokens
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.repository.ModelCatalogRepository
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 open class ModelCapacityResolver(
@@ -18,100 +24,154 @@ open class ModelCapacityResolver(
     private val deviceSocModel: String,
     private val remoteLookup: RemoteContextWindowLookup = RemoteContextWindowLookup { null },
     private val localAccelerator: suspend (PlatformV2) -> String = { it.accelerator.orEmpty() },
-    private val hostedCache: ModelCapacityCache = ModelCapacityCache()
+    private val hostedCache: ModelCapacityCache = ModelCapacityCache(),
+    // Provider lookups outlive the caller that started them, so a send that stops waiting
+    // still leaves the answer in the cache for the reply that follows.
+    private val lookupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
-    private val resolveMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val storeLocks = Array(STORE_LOCK_STRIPES) { Mutex() }
+    private val lookups = ConcurrentHashMap<ModelCapacityCache.Key, Deferred<Int?>>()
 
-    open suspend fun resolve(platform: PlatformV2): ModelCapacityResolution {
-        if (!isLocal(platform)) {
-            hostedCache.get(platform)?.let { return it }
-        }
-        return mutexFor(platform).withLock {
-            if (!isLocal(platform)) {
-                hostedCache.get(platform)?.let { return@withLock it }
-            }
-            val resolution = resolveUncached(platform)
-            if (!isLocal(platform) && resolution is ModelCapacityResolution.Known) {
-                hostedCache.put(platform, resolution)
-            }
-            resolution
-        }
+    /** Waits for a provider lookup to finish, up to [REMOTE_LOOKUP_LIMIT_MS]. */
+    open suspend fun resolve(platform: PlatformV2): ModelCapacityResolution = resolveWithin(platform, waitMillis = null) ?: unknown(platform)
+
+    /**
+     * Like [resolve], but stops waiting for a provider lookup after [DRAFT_LOOKUP_WAIT_MS].
+     * Null means the provider has not answered yet. The lookup keeps running, and [resolve]
+     * joins it instead of asking again.
+     */
+    open suspend fun resolveForDraft(platform: PlatformV2): ModelCapacityResolution? = resolveWithin(platform, DRAFT_LOOKUP_WAIT_MS)
+
+    /**
+     * The provider-reported window for the context dialog, even when an override is saved.
+     * Waits at most [DRAFT_LOOKUP_WAIT_MS] and does not repeat a lookup that just found nothing.
+     */
+    suspend fun detectedWindow(platform: PlatformV2): Int? {
+        if (isLocal(platform)) return detectLocal(platform)
+        store.getCapacity(platform.uid, platform.apiUrl, platform.model)
+            ?.detectedContextWindowTokens
+            ?.takeIf { it > 0 }
+            ?.let { return it }
+        if (hostedCache.get(platform) is ModelCapacityResolution.Unknown) return null
+        return withTimeoutOrNull(DRAFT_LOOKUP_WAIT_MS) { remoteLookupFor(platform).await() }
     }
 
-    private suspend fun resolveUncached(platform: PlatformV2): ModelCapacityResolution {
-        val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
-        // A saved window is enough to send. Remote detection fills the dialog later and must
-        // not sit on the tap that shows the user's message.
-        val detected = detect(
-            platform,
-            stored?.detectedContextWindowTokens,
-            allowRemote = (stored?.overrideContextWindowTokens ?: 0) <= 0
-        )
-        if (!isLocal(platform) && detected != null && stored?.detectedContextWindowTokens != detected) {
+    suspend fun saveOverride(platform: PlatformV2, overrideTokens: Int?) {
+        val lookedUp = if (isLocal(platform)) detectLocal(platform) else detectedWindow(platform)
+        storeLock(platform).withLock {
+            val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
+            val detected = if (isLocal(platform)) {
+                lookedUp
+            } else {
+                stored?.detectedContextWindowTokens?.takeIf { it > 0 } ?: lookedUp
+            }
             store.saveCapacity(
                 ModelCapacity(
                     platformUid = platform.uid,
                     endpoint = platform.apiUrl,
                     model = platform.model,
                     detectedContextWindowTokens = detected,
-                    overrideContextWindowTokens = stored?.overrideContextWindowTokens
+                    overrideContextWindowTokens = capOverride(platform, overrideTokens, detected)
                 )
             )
+            // After the write, so a resolve that read the old row cannot cache it again.
+            hostedCache.invalidate(platform)
         }
+    }
+
+    private suspend fun resolveWithin(platform: PlatformV2, waitMillis: Long?): ModelCapacityResolution? {
+        if (isLocal(platform)) return resolveLocal(platform)
+        hostedCache.get(platform)?.let { return it }
+        val generation = hostedCache.generation()
+        // A saved window is enough to send; the provider is only asked when nothing is saved.
+        storedResolution(platform)?.let { return it.also { hostedCache.put(platform, it, generation) } }
+        val lookup = remoteLookupFor(platform)
+        val detected = if (waitMillis == null) lookup.await() else withTimeoutOrNull(waitMillis) { lookup.await() }
+        if (detected == null && !lookup.isCompleted) return null
+        return hostedCache.get(platform) ?: storedResolution(platform) ?: detected?.let { known(platform, it, null) } ?: unknown(platform)
+    }
+
+    private suspend fun storedResolution(platform: PlatformV2): ModelCapacityResolution.Known? {
+        val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model) ?: return null
+        val override = stored.overrideContextWindowTokens?.takeIf { it > 0 }
+        val detected = stored.detectedContextWindowTokens?.takeIf { it > 0 }
+        return if (override != null || detected != null) known(platform, detected, override) else null
+    }
+
+    private fun remoteLookupFor(platform: PlatformV2): Deferred<Int?> {
+        val key = ModelCapacityCache.Key.of(platform)
+        lookups[key]?.let { return it }
+        val generation = hostedCache.generation()
+        val lookup = lookupScope.async(start = CoroutineStart.LAZY) {
+            val detected = try {
+                withTimeoutOrNull(REMOTE_LOOKUP_LIMIT_MS) { remoteLookup.lookup(platform) }?.takeIf { it > 0 }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            recordLookup(platform, detected, generation)
+            detected
+        }
+        val existing = lookups.putIfAbsent(key, lookup)
+        if (existing != null) {
+            lookup.cancel()
+            return existing
+        }
+        lookup.invokeOnCompletion { lookups.remove(key, lookup) }
+        lookup.start()
+        return lookup
+    }
+
+    private suspend fun recordLookup(platform: PlatformV2, detected: Int?, generation: Long) {
+        if (detected == null) {
+            hostedCache.putUnknown(platform, generation)
+            return
+        }
+        storeLock(platform).withLock {
+            val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
+            if (stored?.detectedContextWindowTokens != detected) {
+                store.saveCapacity(
+                    ModelCapacity(
+                        platformUid = platform.uid,
+                        endpoint = platform.apiUrl,
+                        model = platform.model,
+                        detectedContextWindowTokens = detected,
+                        overrideContextWindowTokens = stored?.overrideContextWindowTokens
+                    )
+                )
+            }
+            hostedCache.put(platform, known(platform, detected, stored?.overrideContextWindowTokens?.takeIf { it > 0 }), generation)
+        }
+    }
+
+    private suspend fun resolveLocal(platform: PlatformV2): ModelCapacityResolution {
+        val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
+        val detected = detectLocal(platform)
         val capacity = ModelCapacity(
             platformUid = platform.uid,
             endpoint = platform.apiUrl,
             model = platform.model,
             detectedContextWindowTokens = detected,
-            overrideContextWindowTokens = capOverride(
-                platform,
-                stored?.overrideContextWindowTokens,
-                detected
-            )
+            overrideContextWindowTokens = capOverride(platform, stored?.overrideContextWindowTokens, detected)
         )
         val effective = capacity.effectiveContextWindowTokens
-        return if (effective != null && effective > 0) {
-            ModelCapacityResolution.Known(capacity)
-        } else {
-            ModelCapacityResolution.Unknown(platform.uid, platform.apiUrl, platform.model)
-        }
+        return if (effective != null && effective > 0) ModelCapacityResolution.Known(capacity) else unknown(platform)
     }
 
-    suspend fun saveOverride(platform: PlatformV2, overrideTokens: Int?) {
-        mutexFor(platform).withLock {
-            hostedCache.invalidate(platform)
-            saveOverrideLocked(platform, overrideTokens)
-        }
-    }
-
-    private suspend fun saveOverrideLocked(platform: PlatformV2, overrideTokens: Int?) {
-        val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
-        val detected = detect(platform, stored?.detectedContextWindowTokens, allowRemote = true)
-        store.saveCapacity(
-            ModelCapacity(
-                platformUid = platform.uid,
-                endpoint = platform.apiUrl,
-                model = platform.model,
-                detectedContextWindowTokens = detected,
-                overrideContextWindowTokens = capOverride(platform, overrideTokens, detected)
-            )
+    private fun known(platform: PlatformV2, detected: Int?, override: Int?) = ModelCapacityResolution.Known(
+        ModelCapacity(
+            platformUid = platform.uid,
+            endpoint = platform.apiUrl,
+            model = platform.model,
+            detectedContextWindowTokens = detected,
+            overrideContextWindowTokens = override
         )
-    }
+    )
 
-    private suspend fun detect(
-        platform: PlatformV2,
-        storedDetected: Int?,
-        allowRemote: Boolean
-    ): Int? {
-        if (isLocal(platform)) return detectLocal(platform)
-        storedDetected?.takeIf { it > 0 }?.let { return it }
-        if (!allowRemote) return null
-        return withTimeoutOrNull(REMOTE_CONTEXT_LOOKUP_TIMEOUT_MS) {
-            withContext(Dispatchers.IO) { remoteLookup.lookup(platform) }
-        }?.takeIf { it > 0 }
-    }
+    private fun unknown(platform: PlatformV2) = ModelCapacityResolution.Unknown(platform.uid, platform.apiUrl, platform.model)
 
-    private fun mutexFor(platform: PlatformV2): Mutex = resolveMutexes.getOrPut(ModelCapacityCache.key(platform)) { Mutex() }
+    private fun storeLock(platform: PlatformV2): Mutex = storeLocks[Math.floorMod(ModelCapacityCache.Key.of(platform).hashCode(), storeLocks.size)]
 
     private suspend fun detectLocal(platform: PlatformV2): Int? {
         val entry = modelCatalogRepository.getCachedVisibleEntries().firstOrNull { it.id == platform.model }
@@ -132,8 +192,13 @@ open class ModelCapacityResolver(
     private fun isLocal(platform: PlatformV2): Boolean = platform.compatibleType == ClientType.LITERT_LM
 
     companion object {
-        // A models-list lookup that never returns used to freeze the chat on the main thread.
-        private const val REMOTE_CONTEXT_LOOKUP_TIMEOUT_MS = 5_000L
+        // How long a draft check waits for the provider before letting the send go ahead.
+        const val DRAFT_LOOKUP_WAIT_MS = 5_000L
+
+        // A models-list request that never returns must not hold a reply forever.
+        const val REMOTE_LOOKUP_LIMIT_MS = 30_000L
+
+        private const val STORE_LOCK_STRIPES = 16
 
         // previous_response_id continues a response the server stored. Only the official OpenAI API is
         // known to store one, which is the same condition resumable replies depend on.

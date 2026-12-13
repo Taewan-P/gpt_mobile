@@ -167,7 +167,9 @@ class CompactionCoordinator(
         toolDefinitionTokens: Int = 0,
         outputReserve: Int? = null
     ): CompactionOutcome? {
-        val resolution = capacityResolver.resolve(platform)
+        // A provider that is slow to report its window must not block the send. The reply's
+        // own prepare() waits for the same lookup and fails there if the window stays unknown.
+        val resolution = capacityResolver.resolveForDraft(platform) ?: return null
         if (resolution is ModelCapacityResolution.Unknown) {
             return CompactionOutcome.NeedsCapacity(platform)
         }

@@ -65,12 +65,16 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
@@ -758,6 +762,52 @@ class ChatRepositoryImplTest {
         val encoded = NetworkClient.openAIJson.encodeToString(openAIAPI.responseRequests.single())
         assertTrue(encoded.contains("\"file_id\":\"file-uploaded\""))
         assertTrue(states.contains(ApiState.Success("caption")))
+    }
+
+    @Test
+    fun `draft check does not wait on an MCP server that never answers`() = runTest {
+        val release = CountDownLatch(1)
+        val handlerThreads = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = handlerThreads
+        server.createContext("/") { exchange ->
+            release.await(30, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val platform = customPlatform()
+            val connection = ToolConnection(
+                connectionUid = "mcp-silent",
+                name = "Silent",
+                alias = "silent",
+                type = ToolConnectionType.MCP,
+                endpointUrl = "http://127.0.0.1:${server.address.port}/mcp",
+                authType = ToolConnectionAuthType.NONE,
+                secretRef = null,
+                oauthClientId = null,
+                allowCleartext = true
+            )
+            val binding = AgentToolBinding(
+                bindingUid = "silent-echo",
+                profileUid = platform.uid,
+                connectionUid = connection.connectionUid,
+                toolName = "echo"
+            )
+            val repository = createRepository(
+                agentToolResolver = toolResolver(SingleToolConnectionDao(connection, binding), MapSecretVault(emptyMap()))
+            )
+
+            val issue = repository.validateDraftCapacity(platform, MessageV2(content = "hello", platformType = null))
+
+            assertNull(issue)
+            assertTrue("validation waited ${testScheduler.currentTime}ms of virtual time", testScheduler.currentTime in 1..10_000)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            handlerThreads.shutdownNow()
+        }
     }
 
     private fun createRepository(
