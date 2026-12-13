@@ -1,7 +1,7 @@
 name: Debug build APK
 
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - "main"
     paths-ignore:
@@ -14,24 +14,24 @@ on:
       - "images/**"
       - "metadata/**"
 
+permissions:
+  contents: read
+
 jobs:
   run:
     name: Build debug APK
     runs-on: macos-14
 
-    permissions:
-      pull-requests: write
-
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          allow-unsafe-pr-checkout: true
           persist-credentials: false
 
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
       - name: Setup JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: "oracle"
           java-version: "17"
@@ -39,18 +39,10 @@ jobs:
 
       - name: Build debug APK
         run: |
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
-        uses: actions/upload-artifact@v7
-        id: artifact-upload-step
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: debug-${{ github.sha }}
+          name: debug-apk
           path: ${{ github.workspace }}/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Comment APK Link
-        uses: thollander/actions-comment-pull-request@v3
-        with:
-          comment_tag: apk
-          message: |
-            Build complete! Here's the debug APK: ${{ steps.artifact-upload-step.outputs.artifact-url }}
