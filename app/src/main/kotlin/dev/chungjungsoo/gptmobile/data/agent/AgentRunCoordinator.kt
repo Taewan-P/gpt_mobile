@@ -74,6 +74,10 @@ class AgentRunCoordinator @Inject constructor(
     private val jobs = ConcurrentHashMap<String, Job>()
     private val chatLocks = ConcurrentHashMap<Int, Mutex>()
     private val interruptingRunIds = ConcurrentHashMap.newKeySet<String>()
+
+    // Runs a caller cancelled before they started. Recorded before the cancellation itself runs,
+    // so a start that registers the run in the meantime still sees it.
+    private val cancelledBeforeStart = ConcurrentHashMap.newKeySet<String>()
     private val _activeRuns = MutableStateFlow<Map<String, ActiveAgentRun>>(emptyMap())
     private val _notices = MutableSharedFlow<AgentRunNotice>(extraBufferCapacity = 8)
 
@@ -125,7 +129,9 @@ class AgentRunCoordinator @Inject constructor(
     }
 
     private fun startUnlocked(requests: List<AgentRunRequest>) {
-        val pending = requests.distinctBy(AgentRunRequest::runId).mapNotNull { request ->
+        val (cancelled, startable) = requests.distinctBy(AgentRunRequest::runId).partition { it.runId in cancelledBeforeStart }
+        cancelled.forEach { cancelledBeforeStart.remove(it.runId) }
+        val pending = startable.mapNotNull { request ->
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 execute(request)
             }
@@ -134,6 +140,7 @@ class AgentRunCoordinator @Inject constructor(
                     runCatching {
                         jobs.remove(request.runId)
                         interruptingRunIds.remove(request.runId)
+                        cancelledBeforeStart.remove(request.runId)
                         _activeRuns.update { it - request.runId }
                     }
                 }
@@ -173,10 +180,15 @@ class AgentRunCoordinator @Inject constructor(
 
     /**
      * Cancels these runs even if [start] has not registered them yet. A queued run is marked
-     * CANCELED in the database, and markAgentRunRunning then refuses to start it.
+     * CANCELED in the database, and a run that is registered meanwhile stops before the provider.
      */
     fun cancelRuns(runIds: Set<String>) {
-        requestCancellation(runIds, isInterrupted = false)
+        if (runIds.isEmpty()) return
+        cancelledBeforeStart += runIds
+        scope.launch {
+            // A run that had already ended is never registered again, so nothing else clears its mark.
+            cancelledBeforeStart -= terminalizeAndCancel(runIds, isInterrupted = false)
+        }
     }
 
     /** Finishes runs that were saved but never handed to [start]. */
@@ -232,22 +244,26 @@ class AgentRunCoordinator @Inject constructor(
         }
     }
 
-    private suspend fun terminalizeAndCancel(runIds: Set<String>, isInterrupted: Boolean) {
-        if (runIds.isEmpty()) return
+    /** Returns the runs that had already ended before this call. */
+    private suspend fun terminalizeAndCancel(runIds: Set<String>, isInterrupted: Boolean): Set<String> {
+        if (runIds.isEmpty()) return emptySet()
         if (isInterrupted) interruptingRunIds += runIds
         val completedAt = currentEpochSeconds()
+        val alreadyEnded = mutableSetOf<String>()
         runIds.forEach { runId ->
             runCatching {
                 cancelAndJoinAgentRun(jobs[runId]) {
-                    chatRepository.finishActiveAgentRun(
+                    val updated = chatRepository.finishActiveAgentRun(
                         runId = runId,
                         status = if (isInterrupted) AgentRunStatus.INTERRUPTED else AgentRunStatus.CANCELED,
                         completedAt = completedAt,
                         terminalError = if (isInterrupted) AgentRunTerminalError.SERVICE_STOPPED else null
                     )
+                    if (!updated) alreadyEnded += runId
                 }
             }
         }
+        return alreadyEnded
     }
 
     private fun failQueuedStarts(requests: List<AgentRunRequest>, error: RuntimeException) {
@@ -263,6 +279,8 @@ class AgentRunCoordinator @Inject constructor(
         var assistantMessage = request.assistantMessage
         try {
             if (!withContext(NonCancellable) { chatRepository.markAgentRunRunning(request.runId, startedAt) }) return
+            // cancelRuns can land after this run was registered but before its job could be cancelled.
+            if (request.runId in cancelledBeforeStart) throw CancellationException("Canceled before the reply started.")
             val outcome = collectGenerationOutcome(
                 timeoutMessage = string(R.string.agent_run_timeout, "The response timed out. Partial output was kept.")
             ) {

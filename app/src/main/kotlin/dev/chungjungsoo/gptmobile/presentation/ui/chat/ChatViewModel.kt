@@ -244,6 +244,7 @@ class ChatViewModel @Inject constructor(
         var cancelRequested = false
         var persisted: PersistAgentTurnResult? = null
         var runsSeen = false
+        var runsFinished = false
         var turnSeen = false
     }
 
@@ -1571,6 +1572,10 @@ class ChatViewModel @Inject constructor(
         // state instead could miss a run that finished before this collector ran.
         if (send != null && !send.runsSeen && send.runIds.values.any { it in runsById || it in activeRunIds }) {
             send.runsSeen = true
+        }
+        if (send != null) {
+            val savedRunIds = send.persisted?.runs?.map(AgentRun::runId).orEmpty()
+            send.runsFinished = savedRunIds.isNotEmpty() && savedRunIds.all { runId -> runsById[runId]?.status.isTerminalRunStatus() }
             clearSettledSend(send)
         }
         val holding = send != null &&
@@ -1582,10 +1587,11 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    // A send still preparing or saving stays active, so a stop tap and a late failure still reach it.
+    // A send stays active until its runs end: a stop tap after start() must still find the run
+    // ids, because the coordinator registers them later on its own thread.
     private fun clearSettledSend(send: OptimisticSend) {
         val finished = send.stage == SendStage.STARTED || send.stage == SendStage.DONE
-        if (activeSend === send && finished && send.runsSeen && send.turnSeen) activeSend = null
+        if (activeSend === send && finished && send.turnSeen && send.runsFinished) activeSend = null
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1813,6 +1819,8 @@ internal fun replaceOptimisticTurn(
         }
     )
 }
+
+internal fun String?.isTerminalRunStatus(): Boolean = this != null && this != AgentRunStatus.QUEUED && this != AgentRunStatus.RUNNING
 
 /** True while none of the send's runs is visible yet, so the row should keep spinning. */
 internal fun holdsOptimisticLoading(

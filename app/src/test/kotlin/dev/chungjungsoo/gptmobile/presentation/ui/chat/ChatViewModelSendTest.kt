@@ -70,6 +70,7 @@ class ChatViewModelSendTest {
     private val mainExecutor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "test-main").apply { isDaemon = true } }
     private val mainDispatcher = mainExecutor.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private lateinit var coordinator: AgentRunCoordinator
 
     @Before
     fun setUp() {
@@ -161,6 +162,34 @@ class ChatViewModelSendTest {
         onMain { vm.cancelActiveRuns() }
         returnGate.complete(Unit)
         awaitIdle(vm)
+
+        assertTrue("no reply may start after stop", repo.markRunningCalls.isEmpty())
+        assertEquals(listOf(AgentRunStatus.CANCELED), repo.newRuns().map { it.status })
+    }
+
+    @Test
+    fun `stop right after start, before the coordinator registers the run, still prevents the reply`() = runBlocking {
+        val repo = FakeChatRepository()
+        val vm = readyViewModel(repo)
+        val gateHeld = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        // While the chat gate is held, start() has returned but the run is not registered yet.
+        val holder = CoroutineScope(Dispatchers.IO).launch {
+            coordinator.withChatGate(CHAT_ID) {
+                gateHeld.complete(Unit)
+                releaseGate.await()
+            }
+        }
+        withTimeout(3_000) { gateHeld.await() }
+
+        send(vm, "hello")
+        eventually { repo.newRuns().isNotEmpty() && !onMain { vm.isContextBusy.value } }
+        settle()
+        onMain { vm.cancelActiveRuns() }
+        releaseGate.complete(Unit)
+        delay(500)
+        awaitIdle(vm)
+        holder.cancel()
 
         assertTrue("no reply may start after stop", repo.markRunningCalls.isEmpty())
         assertEquals(listOf(AgentRunStatus.CANCELED), repo.newRuns().map { it.status })
@@ -544,6 +573,7 @@ class ChatViewModelSendTest {
         chatRoomId: Int = CHAT_ID
     ): ChatViewModel {
         val context = ServiceFriendlyContext()
+        coordinator = AgentRunCoordinator(context, repo)
         val vm = onMain {
             ChatViewModel(
                 savedStateHandle = SavedStateHandle(mapOf("chatRoomId" to chatRoomId, "enabledPlatforms" to repo.profiles.joinToString(","))),
@@ -551,7 +581,7 @@ class ChatViewModelSendTest {
                 chatRepository = repo,
                 settingRepository = settings,
                 attachmentUploadCoordinator = AttachmentUploadCoordinator(unimplemented<OpenAIAPI>(), unimplemented<AnthropicAPI>(), unimplemented<GoogleAPI>()),
-                agentRunCoordinator = AgentRunCoordinator(context, repo),
+                agentRunCoordinator = coordinator,
                 toolConnectionRepository = ToolConnectionRepository(FakeToolConnectionDao(), FakeSecretVault()) { _, _, _ -> "binding" },
                 localModelRepository = FakeLocalModelRepository(),
                 modelCatalogRepository = FakeModelCatalogRepository()
