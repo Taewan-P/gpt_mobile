@@ -8,7 +8,6 @@ import java.time.Duration
 import java.util.HexFormat
 import org.gradle.kotlin.dsl.aboutLibraries
 import org.gradle.kotlin.dsl.configure
-import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
     alias(libs.plugins.android.application)
@@ -88,9 +87,10 @@ extensions.configure<ApplicationExtension> {
     }
     testOptions {
         unitTests.all {
-            // runTest hangs become failures. runBlocking hangs are stopped by the agent below.
+            // A runTest hang fails that test. Any other hang hits the task timeout, and the last
+            // "STARTED" line in the log names the test that never finished.
             it.systemProperty("kotlinx.coroutines.test.default_timeout", "30s")
-            it.timeout.set(Duration.ofMinutes(12))
+            it.timeout.set(Duration.ofMinutes(6))
             it.testLogging {
                 events("started", "failed", "skipped")
             }
@@ -196,37 +196,10 @@ aboutLibraries {
     }
 }
 
-val compilePerTestTimeoutAgent = tasks.register<JavaCompile>("compilePerTestTimeoutAgent") {
-    source = fileTree("src/testTimeoutAgent/java")
-    classpath = files()
-    destinationDirectory.set(layout.buildDirectory.dir("timeout-agent/classes"))
-    sourceCompatibility = JavaVersion.VERSION_17.toString()
-    targetCompatibility = JavaVersion.VERSION_17.toString()
-}
-
-val perTestTimeoutAgentJar = tasks.register<Jar>("perTestTimeoutAgentJar") {
-    dependsOn(compilePerTestTimeoutAgent)
-    archiveFileName.set("per-test-timeout-agent.jar")
-    destinationDirectory.set(layout.buildDirectory.dir("timeout-agent"))
-    from(compilePerTestTimeoutAgent.flatMap { it.destinationDirectory })
-    manifest {
-        attributes("Premain-Class" to "dev.chungjungsoo.gptmobile.testing.PerTestTimeoutAgent")
-    }
-}
-
-tasks.withType<Test>().configureEach {
-    dependsOn(perTestTimeoutAgentJar)
-    val agentJar = perTestTimeoutAgentJar.flatMap { it.archiveFile }
-    jvmArgumentProviders.add(
-        CommandLineArgumentProvider {
-            listOf("-javaagent:${agentJar.get().asFile.absolutePath}=60")
-        }
-    )
-}
-
+// Compile (about 3 min) + unit tests (6) + lint (8) stays under the CI job's 20-minute limit.
 tasks.configureEach {
     if (name == "lintDebug") {
-        timeout.set(Duration.ofMinutes(12))
+        timeout.set(Duration.ofMinutes(8))
     }
 }
 

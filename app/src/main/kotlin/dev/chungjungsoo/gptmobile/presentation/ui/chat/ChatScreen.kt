@@ -606,8 +606,9 @@ private fun ChatMessagePair(
                         )
                     }
                 },
-                canShowPreviousRevision = canShowPreviousRevision,
-                canShowNextRevision = canShowNextRevision,
+                // Switching revisions saves a chat snapshot, which must not run while a send is pending.
+                canShowPreviousRevision = isIdle && canShowPreviousRevision,
+                canShowNextRevision = isIdle && canShowNextRevision,
                 onCopyClick = { onCopyText(assistantContent) },
                 onSelectClick = { onSelectText(assistantContent) },
                 onViewFull = onSelectText,

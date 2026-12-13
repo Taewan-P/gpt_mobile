@@ -7,8 +7,13 @@ import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalAccelerators
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.repository.FakeModelCatalogRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -163,20 +168,188 @@ class ModelCapacityResolverTest {
     }
 
     @Test
-    fun `missing hosted window gives up instead of waiting forever`() = runBlocking {
+    fun `hung provider lookup gives up at the limit`() = runTest {
+        var lookups = 0
         val resolver = ModelCapacityResolver(
             InMemoryCompactionStore(),
             FakeModelCatalogRepository(),
             "SM8750",
             RemoteContextWindowLookup {
-                delay(60_000)
-                131072
-            }
+                lookups += 1
+                awaitCancellation()
+            },
+            hostedCache = ModelCapacityCache { testScheduler.currentTime },
+            lookupScope = backgroundScope
         )
 
-        val resolution = withTimeout(12_000) { resolver.resolve(groqPlatform()) }
+        val resolution = resolver.resolve(groqPlatform())
 
         assertTrue(resolution is ModelCapacityResolution.Unknown)
+        assertEquals(ModelCapacityResolver.REMOTE_LOOKUP_LIMIT_MS, testScheduler.currentTime)
+        assertEquals(1, lookups)
+    }
+
+    @Test
+    fun `slow provider lets the draft through and the reply reuses that lookup`() = runTest {
+        var lookups = 0
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                delay(8_000)
+                131072
+            },
+            hostedCache = ModelCapacityCache { testScheduler.currentTime },
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        assertEquals(ModelCapacityResolver.DRAFT_LOOKUP_WAIT_MS, testScheduler.currentTime)
+
+        val resolution = resolver.resolve(platform) as ModelCapacityResolution.Known
+        assertEquals(131072, resolution.capacity.effectiveContextWindowTokens)
+        assertEquals(8_000L, testScheduler.currentTime)
+        assertEquals(1, lookups)
+    }
+
+    @Test
+    fun `a window the provider does not report is remembered briefly`() = runTest {
+        var lookups = 0
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                null
+            },
+            hostedCache = ModelCapacityCache { testScheduler.currentTime },
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertTrue(resolver.resolveForDraft(platform) is ModelCapacityResolution.Unknown)
+        // The context dialog that a failed send opens must not ask the provider again.
+        assertNull(resolver.detectedWindow(platform))
+        assertTrue(resolver.resolve(platform) is ModelCapacityResolution.Unknown)
+        assertEquals(1, lookups)
+
+        advanceTimeBy(ModelCapacityCache.UNKNOWN_TTL_MS + 1)
+        assertTrue(resolver.resolve(platform) is ModelCapacityResolution.Unknown)
+        assertEquals(2, lookups)
+    }
+
+    @Test
+    fun `override saved while a lookup is running survives the lookup result`() = runTest {
+        val store = InMemoryCompactionStore()
+        val answer = CompletableDeferred<Int>()
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup { answer.await() },
+            hostedCache = ModelCapacityCache { testScheduler.currentTime },
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        resolver.saveOverride(platform, 1000)
+        answer.complete(131072)
+        runCurrent()
+
+        val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
+        assertEquals(1000, stored?.overrideContextWindowTokens)
+        assertEquals(131072, stored?.detectedContextWindowTokens)
+        val resolution = resolver.resolve(platform) as ModelCapacityResolution.Known
+        assertEquals(1000, resolution.capacity.effectiveContextWindowTokens)
+    }
+
+    @Test
+    fun `a send after a profile edit starts a new lookup instead of joining the old one`() = runTest {
+        var lookups = 0
+        val staleAnswer = CompletableDeferred<Int?>()
+        val cache = ModelCapacityCache { testScheduler.currentTime }
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                if (lookups == 1) staleAnswer.await() else 131072
+            },
+            hostedCache = cache,
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        // The user fixes the profile's token while the first lookup is still waiting.
+        cache.invalidatePlatform(platform.uid)
+        val fresh = resolver.resolveForDraft(platform) as ModelCapacityResolution.Known
+        staleAnswer.complete(null)
+        runCurrent()
+
+        assertEquals(131072, fresh.capacity.effectiveContextWindowTokens)
+        assertEquals(2, lookups)
+        assertTrue(resolver.resolve(platform) is ModelCapacityResolution.Known)
+    }
+
+    @Test
+    fun `a lookup from before a profile edit cannot overwrite the newer answer`() = runTest {
+        var lookups = 0
+        val staleAnswer = CompletableDeferred<Int?>()
+        val cache = ModelCapacityCache { testScheduler.currentTime }
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                if (lookups == 1) staleAnswer.await() else 131072
+            },
+            hostedCache = cache,
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        cache.invalidatePlatform(platform.uid)
+        assertTrue(resolver.resolveForDraft(platform) is ModelCapacityResolution.Known)
+        // The lookup that started before the edit answers last, with a different window.
+        staleAnswer.complete(8192)
+        runCurrent()
+
+        assertEquals(131072, resolver.detectedWindow(platform))
+    }
+
+    @Test
+    fun `context dialog shows the detected window next to a saved override`() = runTest {
+        val store = InMemoryCompactionStore()
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup { 131072 },
+            hostedCache = ModelCapacityCache { testScheduler.currentTime },
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = null,
+                overrideContextWindowTokens = 32000
+            )
+        )
+
+        assertEquals(32000, (resolver.resolve(platform) as ModelCapacityResolution.Known).capacity.effectiveContextWindowTokens)
+        assertEquals(131072, resolver.detectedWindow(platform))
     }
 
     @Test

@@ -2,14 +2,15 @@ package dev.chungjungsoo.gptmobile.presentation.ui.chat
 
 import dev.chungjungsoo.gptmobile.data.agent.AgentRunTerminalUpdate
 import dev.chungjungsoo.gptmobile.data.agent.toTerminalUpdate
-import dev.chungjungsoo.gptmobile.data.context.CompactionStatus
 import dev.chungjungsoo.gptmobile.data.database.entity.ACTIVE_REVISION_LATEST
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRun
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRunStatus
 import dev.chungjungsoo.gptmobile.data.database.entity.AssistantRevision
 import dev.chungjungsoo.gptmobile.data.database.entity.AssistantTimelineItem
 import dev.chungjungsoo.gptmobile.data.database.entity.AssistantTimelineItemType
+import dev.chungjungsoo.gptmobile.data.database.entity.ChatRoomV2
 import dev.chungjungsoo.gptmobile.data.database.entity.MessageV2
+import dev.chungjungsoo.gptmobile.data.database.entity.PersistAgentTurnResult
 import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.database.entity.ToolEvent
 import dev.chungjungsoo.gptmobile.data.database.entity.ToolEventStatus
@@ -82,45 +83,64 @@ class ChatViewModelRetryTest {
     }
 
     @Test
-    fun `every blocking send failure explains itself and restores the composer`() {
-        val grouped = ChatViewModel.GroupedMessages(
-            userMessages = listOf(MessageV2(content = "hello", createdAt = 10, platformType = null)),
-            assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "profile")))
+    fun `restored draft keeps text typed while the send was pending`() {
+        assertEquals("hello", mergeRestoredDraft(sent = "hello", current = ""))
+        assertEquals("hello", mergeRestoredDraft(sent = "hello", current = "   "))
+        assertEquals("hello", mergeRestoredDraft(sent = "hello", current = "hello"))
+        assertEquals("hello\n\nnew thought", mergeRestoredDraft(sent = "hello", current = "new thought"))
+        assertEquals("new thought", mergeRestoredDraft(sent = "", current = "new thought"))
+    }
+
+    @Test
+    fun `restored attachments keep files added while the send was pending`() {
+        val sent = ChatAttachmentDraft(sourceFilePath = "/tmp/sent.png", status = ChatAttachmentDraft.Status.Ready)
+        val added = ChatAttachmentDraft(sourceFilePath = "/tmp/added.png", status = ChatAttachmentDraft.Status.Preparing)
+
+        assertEquals(listOf(sent, added), mergeRestoredAttachments(listOf(sent), listOf(added)))
+        assertEquals(listOf(sent), mergeRestoredAttachments(listOf(sent), listOf(sent.copy(status = ChatAttachmentDraft.Status.Preparing))))
+    }
+
+    @Test
+    fun `pending turn keeps loading only until one of its runs is visible in any state`() {
+        val row = listOf(MessageV2(content = "", platformType = "profile", currentRunId = "run-1"))
+        val failed = AgentRun(
+            runId = "run-1",
+            chatId = 7,
+            userMessageId = 1,
+            assistantMessageId = 2,
+            profileUid = "profile",
+            providerSnapshot = "CUSTOM",
+            modelSnapshot = "m",
+            status = AgentRunStatus.FAILED
         )
-        val photo = ChatAttachmentDraft(sourceFilePath = "/tmp/photo.png", status = ChatAttachmentDraft.Status.Ready)
-        listOf(
-            Triple(CompactionStatus.NEEDS_CAPACITY, null as String?, true),
-            Triple(CompactionStatus.INPUT_TOO_LARGE, "The current message cannot fit in this model's context window. Original draft was kept.", false),
-            Triple(CompactionStatus.FAILED, "Could not check this model's context window.", false),
-            Triple(null, null, false),
-            Triple(null, "Keystore decrypt failed", false),
-            Triple(null, "database is locked", false)
-        ).forEach { (status, message, opensDialog) ->
-            val presentation = sendFailurePresentation(status, message)
-            val rolledBack = rollBackSendScreen(
-                groupedMessages = grouped,
-                questionText = "hello",
-                attachments = listOf(photo),
-                createdAt = 10,
-                notice = presentation.notice,
-                opensContextDialog = presentation.opensContextDialog
-            )
-            assertEquals(opensDialog, rolledBack.opensContextDialog)
-            assertEquals(opensDialog, presentation.opensContextDialog)
-            assertEquals(
-                when {
-                    !message.isNullOrBlank() -> message
-                    status == CompactionStatus.NEEDS_CAPACITY -> "Enter this model's context window before continuing."
-                    status == CompactionStatus.INPUT_TOO_LARGE -> "This message is too large for the model's context window."
-                    else -> "Failed to save this turn."
-                },
-                rolledBack.notice
-            )
-            assertTrue(rolledBack.groupedMessages.userMessages.isEmpty())
-            assertTrue(rolledBack.groupedMessages.assistantMessages.isEmpty())
-            assertEquals("hello", rolledBack.questionText)
-            assertEquals(listOf(photo), rolledBack.attachments)
-        }
+
+        assertTrue(holdsOptimisticLoading(listOf("run-1"), row, emptyMap(), emptySet()))
+        assertFalse(holdsOptimisticLoading(listOf("run-1"), row, mapOf("run-1" to failed), emptySet()))
+        assertFalse(holdsOptimisticLoading(listOf("run-1"), row, emptyMap(), setOf("run-1")))
+        assertFalse(holdsOptimisticLoading(listOf("run-1"), listOf(MessageV2(content = "", platformType = "profile", currentRunId = "older")), emptyMap(), emptySet()))
+    }
+
+    @Test
+    fun `saved rows replace the pending turn with real ids and the real chat id`() {
+        val pending = MessageV2(chatId = 0, content = "hello", createdAt = 10, platformType = null)
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(pending),
+            assistantMessages = listOf(listOf(MessageV2(chatId = 0, content = "", platformType = "profile", currentRunId = "run-1")))
+        )
+        val savedUser = pending.copy(id = 11, chatId = 42)
+        val savedAssistant = MessageV2(id = 12, chatId = 42, content = "", linkedMessageId = 11, platformType = "profile", currentRunId = "run-1")
+        val persisted = PersistAgentTurnResult(
+            chatRoom = ChatRoomV2(id = 42, title = "hello", enabledPlatform = listOf("profile")),
+            userMessage = savedUser,
+            assistantMessages = listOf(savedAssistant),
+            runs = emptyList()
+        )
+
+        val replaced = replaceOptimisticTurn(grouped, pending, persisted, listOf("profile"))
+
+        assertEquals(listOf(savedUser), replaced.userMessages)
+        assertEquals(listOf(listOf(savedAssistant)), replaced.assistantMessages)
+        assertEquals(replaced, replaceOptimisticTurn(replaced, pending, persisted, listOf("profile")))
     }
 
     @Test
@@ -161,6 +181,9 @@ class ChatViewModelRetryTest {
             assistantMessages = persisted.assistantMessages + listOf(listOf(MessageV2(id = 4, content = "", platformType = "profile", createdAt = 10)))
         )
         assertEquals(3, retainOptimisticTurn(saved, current, createdAt = 10, questionText = "hello").userMessages.last().id)
+        // After the insert the screen holds the saved id; a snapshot queried before the commit must not drop it.
+        val afterInsert = current.copy(userMessages = persisted.userMessages + optimisticUser.copy(id = 3))
+        assertEquals(3, retainOptimisticTurn(persisted, afterInsert, createdAt = 10, questionText = "hello").userMessages.last().id)
     }
 
     @Test

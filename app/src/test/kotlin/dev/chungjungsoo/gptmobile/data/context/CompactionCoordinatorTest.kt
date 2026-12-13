@@ -598,4 +598,6 @@ private class FixedCapacityResolver(
             detectedContextWindowTokens = tokens
         )
     )
+
+    override suspend fun resolveForDraft(platform: PlatformV2): ModelCapacityResolution = resolve(platform)
 }

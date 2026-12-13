@@ -65,12 +65,19 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
@@ -760,6 +767,105 @@ class ChatRepositoryImplTest {
         assertTrue(states.contains(ApiState.Success("caption")))
     }
 
+    @Test
+    fun `draft check does not wait on an MCP server that never answers`() = runTest {
+        val release = CountDownLatch(1)
+        val handlerThreads = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = handlerThreads
+        server.createContext("/") { exchange ->
+            release.await(30, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val platform = customPlatform()
+            val connection = ToolConnection(
+                connectionUid = "mcp-silent",
+                name = "Silent",
+                alias = "silent",
+                type = ToolConnectionType.MCP,
+                endpointUrl = "http://127.0.0.1:${server.address.port}/mcp",
+                authType = ToolConnectionAuthType.NONE,
+                secretRef = null,
+                oauthClientId = null,
+                allowCleartext = true
+            )
+            val binding = AgentToolBinding(
+                bindingUid = "silent-echo",
+                profileUid = platform.uid,
+                connectionUid = connection.connectionUid,
+                toolName = "echo"
+            )
+            val repository = createRepository(
+                agentToolResolver = toolResolver(SingleToolConnectionDao(connection, binding), MapSecretVault(emptyMap()))
+            )
+
+            val issue = repository.validateDraftCapacity(platform, MessageV2(content = "hello", platformType = null))
+
+            assertNull(issue)
+            assertTrue("validation waited ${testScheduler.currentTime}ms of virtual time", testScheduler.currentTime in 1..10_000)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            handlerThreads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `draft checks sharing a silent MCP server both finish when the first one times out`() = runTest {
+        val release = CountDownLatch(1)
+        val handlerThreads = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = handlerThreads
+        server.createContext("/") { exchange ->
+            release.await(30, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val first = customPlatform()
+            val second = customPlatform().copy(uid = "custom-platform-2")
+            val connection = ToolConnection(
+                connectionUid = "mcp-shared",
+                name = "Shared",
+                alias = "shared",
+                type = ToolConnectionType.MCP,
+                endpointUrl = "http://127.0.0.1:${server.address.port}/mcp",
+                authType = ToolConnectionAuthType.NONE,
+                secretRef = null,
+                oauthClientId = null,
+                allowCleartext = true
+            )
+            val bindings = listOf(first, second).map { platform ->
+                AgentToolBinding(bindingUid = "${platform.uid}-echo", profileUid = platform.uid, connectionUid = connection.connectionUid, toolName = "echo")
+            }
+            val repository = createRepository(
+                agentToolResolver = toolResolver(SingleToolConnectionDao(connection, bindings.first(), bindings.drop(1)), MapSecretVault(emptyMap()))
+            )
+            val message = MessageV2(content = "hello", platformType = null)
+
+            // The second check joins the first one's connect. The first times out at 5 s and cancels
+            // that connect; the second must treat it as an unavailable tool list, not as its own stop.
+            val issues = coroutineScope {
+                val firstCheck = async { repository.validateDraftCapacity(first, message) }
+                val secondCheck = async {
+                    delay(1_000)
+                    repository.validateDraftCapacity(second, message)
+                }
+                listOf(firstCheck.await(), secondCheck.await())
+            }
+
+            assertEquals(listOf(null, null), issues)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            handlerThreads.shutdownNow()
+        }
+    }
+
     private fun createRepository(
         groqAPI: GroqAPI = FakeGroqAPI(emptyFlow()),
         openAIAPI: OpenAIAPI = RecordingOpenAIAPI(),
@@ -1073,10 +1179,11 @@ private class MapSecretVault(
 
 private class SingleToolConnectionDao(
     connection: ToolConnection? = null,
-    binding: AgentToolBinding? = null
+    binding: AgentToolBinding? = null,
+    moreBindings: List<AgentToolBinding> = emptyList()
 ) : ToolConnectionDao {
     private val connections = listOfNotNull(connection)
-    private val bindings = listOfNotNull(binding)
+    private val bindings = listOfNotNull(binding) + moreBindings
 
     override suspend fun listConnections(): List<ToolConnection> = connections
 

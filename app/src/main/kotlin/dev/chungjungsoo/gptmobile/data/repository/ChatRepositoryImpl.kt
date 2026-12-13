@@ -78,12 +78,16 @@ import dev.chungjungsoo.gptmobile.di.DeviceSocModel
 import dev.chungjungsoo.gptmobile.util.FileUtils
 import dev.chungjungsoo.gptmobile.util.stripAssistantErrorNote
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 
 class ChatRepositoryImpl @Inject constructor(
@@ -217,7 +221,7 @@ class ChatRepositoryImpl @Inject constructor(
                 is CompactionOutcome.NeedsCapacity -> {
                     emit(
                         ApiState.Error(
-                            message = "Enter this model's context window before continuing.",
+                            message = contextWindowRequiredMessage(),
                             kind = ApiErrorKind.MODEL_CAPACITY_UNKNOWN,
                             platformUid = platform.uid,
                             model = platform.model,
@@ -349,7 +353,7 @@ class ChatRepositoryImpl @Inject constructor(
 
                             is CompactionOutcome.InputTooLarge -> throw ContextPreparationException(mid.message, ApiErrorKind.INPUT_TOO_LARGE)
 
-                            is CompactionOutcome.NeedsCapacity -> throw ContextPreparationException("Enter this model's context window before continuing.", ApiErrorKind.MODEL_CAPACITY_UNKNOWN)
+                            is CompactionOutcome.NeedsCapacity -> throw ContextPreparationException(contextWindowRequiredMessage(), ApiErrorKind.MODEL_CAPACITY_UNKNOWN)
 
                             is CompactionOutcome.Ready -> throw ContextPreparationException("Context could not be reduced. Original transcript was kept.", ApiErrorKind.COMPACTION_FAILED)
                         }
@@ -733,13 +737,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getModelContextSettings(platform: PlatformV2): ModelContextSettings {
-        val resolution = capacityResolver.resolve(platform)
-        val detected = when (resolution) {
-            is dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Known ->
-                resolution.capacity.detectedContextWindowTokens
-
-            is dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Unknown -> null
-        }
+        val detected = capacityResolver.detectedWindow(platform)
         val overrideTokens = compactionStore.getCapacity(platform.uid, platform.apiUrl, platform.model)?.overrideContextWindowTokens
         return ModelContextSettings(
             platformUid = platform.uid,
@@ -783,9 +781,19 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun validateDraftCapacity(platform: PlatformV2, message: MessageV2): CompactionResult? {
-        val resolvedTools = agentToolResolver.resolve(platform.uid)
-        val toolDefinitionTokens = estimateAssignedToolDefinitionTokens(resolvedTools)
-        return compactionCoordinator.validateDraft(platform, message, toolDefinitionTokens, outputReserveTokens(platform, resolvedTools.isNotEmpty()))?.toResult()
+        // MCP servers are listed over the network. A slow one only makes this estimate leave out
+        // its tool definitions; the reply lists the tools again before it calls the provider.
+        val resolvedTools = try {
+            withTimeoutOrNull(DRAFT_TOOL_DISCOVERY_TIMEOUT_MS) { agentToolResolver.resolve(platform.uid) }
+        } catch (error: CancellationException) {
+            // A draft check for another profile on the same MCP connection timed out and cancelled
+            // the shared connect. Only a cancellation of this send stops the check.
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        val toolDefinitionTokens = resolvedTools?.let(::estimateAssignedToolDefinitionTokens) ?: 0
+        val hasTools = resolvedTools?.isNotEmpty() ?: true
+        return compactionCoordinator.validateDraft(platform, message, toolDefinitionTokens, outputReserveTokens(platform, hasTools))?.toResult()
     }
 
     private suspend fun generateSamePlatformText(platform: PlatformV2, systemPrompt: String, turns: List<ConversationTurn>): String {
@@ -889,11 +897,13 @@ class ChatRepositoryImpl @Inject constructor(
     private fun CompactionOutcome.toResult(): CompactionResult = when (this) {
         is CompactionOutcome.Ready -> CompactionResult(CompactionStatus.UNCHANGED, "Context already within budget.", prepared)
         is CompactionOutcome.Compacted -> CompactionResult(CompactionStatus.SUCCESS, "Conversation compacted.", prepared, checkpoint)
-        is CompactionOutcome.NeedsCapacity -> CompactionResult(CompactionStatus.NEEDS_CAPACITY, "Enter this model's context window before continuing.")
+        is CompactionOutcome.NeedsCapacity -> CompactionResult(CompactionStatus.NEEDS_CAPACITY, contextWindowRequiredMessage())
         is CompactionOutcome.Failed -> CompactionResult(CompactionStatus.FAILED, message, checkpoint = preservedCheckpoint)
         is CompactionOutcome.InputTooLarge -> CompactionResult(CompactionStatus.INPUT_TOO_LARGE, message)
     }
     private fun contextString(resId: Int, fallback: String): String = runCatching { context.getString(resId) }.getOrDefault(fallback)
+
+    private fun contextWindowRequiredMessage(): String = contextString(R.string.chat_context_window_required, "Enter this model’s context window before continuing.")
 
     private suspend fun rememberEffortUnsupported(platform: dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2) {
         val current = runCatching { settingRepository.fetchPlatformV2s() }
@@ -906,6 +916,8 @@ class ChatRepositoryImpl @Inject constructor(
         )
     }
 }
+
+private const val DRAFT_TOOL_DISCOVERY_TIMEOUT_MS = 5_000L
 
 private fun List<ConversationTurn>.useCompatibleVision(platform: PlatformV2): Boolean {
     if (ModelConstants.isOfficialOpenAiApiUrl(platform.apiUrl)) return false
