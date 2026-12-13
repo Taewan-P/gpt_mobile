@@ -202,7 +202,7 @@ object ChatDatabaseV2Migrations {
                             `created_at`
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
-                        arrayOf(
+                        arrayOf<Any>(
                             cursor.getInt(idIndex),
                             cursor.getInt(chatIdIndex),
                             cursor.getString(thoughtsIndex) ?: "",
