@@ -4,9 +4,11 @@ import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import java.io.File
 import java.security.MessageDigest
+import java.time.Duration
 import java.util.HexFormat
 import org.gradle.kotlin.dsl.aboutLibraries
 import org.gradle.kotlin.dsl.configure
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
     alias(libs.plugins.android.application)
@@ -82,6 +84,16 @@ extensions.configure<ApplicationExtension> {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/INDEX.LIST"
             excludes += "META-INF/io.netty.versions.properties"
+        }
+    }
+    testOptions {
+        unitTests.all {
+            // runTest hangs become failures. runBlocking hangs are stopped by the agent below.
+            it.systemProperty("kotlinx.coroutines.test.default_timeout", "30s")
+            it.timeout.set(Duration.ofMinutes(12))
+            it.testLogging {
+                events("started", "failed", "skipped")
+            }
         }
     }
     sourceSets.getByName("main").jniLibs.srcDir(rootProject.file("third_party/npu/jni"))
@@ -181,6 +193,40 @@ aboutLibraries {
     // Remove the "generated" timestamp to allow for reproducible builds
     export {
         excludeFields.add("generated")
+    }
+}
+
+val compilePerTestTimeoutAgent = tasks.register<JavaCompile>("compilePerTestTimeoutAgent") {
+    source = fileTree("src/testTimeoutAgent/java")
+    classpath = files()
+    destinationDirectory.set(layout.buildDirectory.dir("timeout-agent/classes"))
+    sourceCompatibility = JavaVersion.VERSION_17.toString()
+    targetCompatibility = JavaVersion.VERSION_17.toString()
+}
+
+val perTestTimeoutAgentJar = tasks.register<Jar>("perTestTimeoutAgentJar") {
+    dependsOn(compilePerTestTimeoutAgent)
+    archiveFileName.set("per-test-timeout-agent.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("timeout-agent"))
+    from(compilePerTestTimeoutAgent.flatMap { it.destinationDirectory })
+    manifest {
+        attributes("Premain-Class" to "dev.chungjungsoo.gptmobile.testing.PerTestTimeoutAgent")
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(perTestTimeoutAgentJar)
+    val agentJar = perTestTimeoutAgentJar.flatMap { it.archiveFile }
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-javaagent:${agentJar.get().asFile.absolutePath}=60")
+        }
+    )
+}
+
+tasks.configureEach {
+    if (name == "lintDebug") {
+        timeout.set(Duration.ofMinutes(12))
     }
 }
 
