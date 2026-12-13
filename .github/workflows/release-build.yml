@@ -53,6 +53,9 @@ jobs:
           python3 scripts/prepare_npu_runtime.py
 
       - name: Build Unsigned Release APK and App Bundle
+        env:
+          # setup-python exports LD_LIBRARY_PATH, which breaks later Java tooling.
+          LD_LIBRARY_PATH: ""
         run: ./gradlew assembleRelease bundleRelease --no-daemon
 
       - name: Upload unsigned release artifacts
