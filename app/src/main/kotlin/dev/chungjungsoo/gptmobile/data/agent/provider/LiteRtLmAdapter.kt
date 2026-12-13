@@ -377,11 +377,10 @@ class LiteRtLmAdapter(
                 return spec
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: Exception) {
-                logEngineFailure(spec, error)
-                if (target.accelerator != LocalAccelerators.CPU) failedTargets += failureKey
-                failedAccelerator = target.accelerator
-            } catch (error: LinkageError) {
+            } catch (error: Throwable) {
+                // NPU and GPU failures fall through to the next target, including LinkageError
+                // from a missing driver. A VM error means another engine must not be allocated.
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
                 logEngineFailure(spec, error)
                 if (target.accelerator != LocalAccelerators.CPU) failedTargets += failureKey
                 failedAccelerator = target.accelerator

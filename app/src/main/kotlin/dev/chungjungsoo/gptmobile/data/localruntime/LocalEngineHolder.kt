@@ -3,6 +3,7 @@ package dev.chungjungsoo.gptmobile.data.localruntime
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +30,12 @@ class LocalEngineHolder(
             loadedSpec = spec
         } catch (error: Throwable) {
             loadedSpec = null
+            // A cancelled or failed load can publish the native engine before this method
+            // records it. Release that engine even when the calling coroutine is cancelled.
+            withContext(NonCancellable) {
+                runCatching { delegate.closeConversation() }
+                runCatching { delegate.unloadEngine() }
+            }
             throw error
         }
     }

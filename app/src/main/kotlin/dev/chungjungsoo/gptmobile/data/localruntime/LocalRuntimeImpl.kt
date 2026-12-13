@@ -62,8 +62,12 @@ class LocalRuntimeImpl(
                 runCatching { nextEngine.close() }
                 throw error
             }
+            val previous = engine
             engine = nextEngine
             loadedSpec = spec
+            if (previous != null && previous !== nextEngine) {
+                runCatching { previous.close() }
+            }
         }
     }
 
@@ -71,7 +75,9 @@ class LocalRuntimeImpl(
     override suspend fun createConversation(config: LocalConversationConfig) {
         withContext(Dispatchers.IO) {
             val currentEngine = engine ?: error("LiteRT-LM engine is not loaded")
-            conversation?.close()
+            val previousConversation = conversation
+            conversation = null
+            runCatching { previousConversation?.close() }
             val toolProviders = config.tools.map { descriptor ->
                 tool(BridgedOpenApiTool(descriptor, config.toolExecutor))
             }

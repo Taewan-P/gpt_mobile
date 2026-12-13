@@ -178,7 +178,7 @@ fun LocalModelDownloadDialogHost(
         is LocalModelsDialog.DownloadError -> {
             MessageDialog(
                 title = stringResource(R.string.local_model_failed),
-                text = dialog.message,
+                text = dialog.message ?: stringResource(dialog.messageRes),
                 onDismiss = onDismissDialog
             )
         }

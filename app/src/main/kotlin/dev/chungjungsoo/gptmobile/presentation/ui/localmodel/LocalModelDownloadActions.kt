@@ -1,6 +1,7 @@
 package dev.chungjungsoo.gptmobile.presentation.ui.localmodel
 
 import android.content.Intent
+import dev.chungjungsoo.gptmobile.R
 import dev.chungjungsoo.gptmobile.data.catalog.CatalogEntry
 import dev.chungjungsoo.gptmobile.data.huggingface.HuggingFaceTokenStore
 import dev.chungjungsoo.gptmobile.data.localmodel.GatedDownloadCoordinator
@@ -228,7 +229,7 @@ class LocalModelDownloadActions(
             if (existing?.status == LocalModelStatus.DOWNLOADING) {
                 isStartingDownload = false
                 _uiState.update {
-                    it.copy(dialog = LocalModelsDialog.DownloadError("A download for this model is already running. Wait for it to finish, then try again."))
+                    it.copy(dialog = LocalModelsDialog.DownloadError(messageRes = R.string.local_model_download_already_running))
                 }
                 return@launch
             }
@@ -301,7 +302,13 @@ class LocalModelDownloadActions(
             if (requestGeneration != beginGeneration) return
             isStartingDownload = false
             _uiState.update {
-                it.copy(dialog = LocalModelsDialog.DownloadError(error.message ?: "Could not start the model download"), checkingAccessEntryId = null)
+                it.copy(
+                    dialog = LocalModelsDialog.DownloadError(
+                        message = error.message,
+                        messageRes = R.string.local_model_download_start_failed
+                    ),
+                    checkingAccessEntryId = null
+                )
             }
         }
     }

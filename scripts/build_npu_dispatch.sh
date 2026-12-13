@@ -21,13 +21,32 @@ with tarfile.open(archive) as tar:
     tar.extractall(cache, filter='data')
 PY
 cd "$cache/LiteRT-$ref"
-# macOS Command Line Tools work without selecting a full Xcode installation.
+# Host tools (flatbuffers) must be compiled with the same SDK the Bazel
+# toolchain recorded. Forcing Command Line Tools on a GitHub macOS runner
+# selects Xcode headers the toolchain does not treat as builtin includes.
 if [[ "$(uname)" == Darwin ]]; then
-    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+    if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+        export DEVELOPER_DIR="$(xcode-select -p)"
+    fi
+    unset SDKROOT
+    export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
     export BAZEL_USE_CPP_ONLY_TOOLCHAIN=1
+fi
+host_toolchain_args=()
+if [[ "$(uname)" == Darwin ]]; then
+    "${BAZEL:-bazel}" shutdown >/dev/null 2>&1 || true
+    host_toolchain_args=(
+        --repo_env="DEVELOPER_DIR=${DEVELOPER_DIR}"
+        --repo_env="SDKROOT=${SDKROOT}"
+        --action_env=DEVELOPER_DIR
+        --host_action_env=DEVELOPER_DIR
+        --action_env=SDKROOT
+        --host_action_env=SDKROOT
+    )
 fi
 "${BAZEL:-bazel}" build --config=android_arm64 --jobs=6 \
     --repo_env=BAZEL_USE_CPP_ONLY_TOOLCHAIN="${BAZEL_USE_CPP_ONLY_TOOLCHAIN:-0}" \
+    "${host_toolchain_args[@]}" \
     //litert/vendors/google_tensor/dispatch:dispatch_api_so \
     //litert/vendors/mediatek/dispatch:dispatch_api_so \
     //litert/vendors/qualcomm/dispatch:dispatch_api_so

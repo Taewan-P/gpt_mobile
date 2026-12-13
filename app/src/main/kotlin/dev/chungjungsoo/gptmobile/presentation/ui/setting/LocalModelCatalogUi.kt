@@ -54,7 +54,10 @@ sealed class LocalModelsDialog {
     data class OAuthNotConfigured(val isSessionExpired: Boolean = false) : LocalModelsDialog()
     data class EnterAccessToken(val isSessionExpired: Boolean = false) : LocalModelsDialog()
     data object ProbeError : LocalModelsDialog()
-    data class DownloadError(val message: String) : LocalModelsDialog()
+    data class DownloadError(
+        val message: String? = null,
+        val messageRes: Int = R.string.local_model_download_start_failed
+    ) : LocalModelsDialog()
     data object SignInFailed : LocalModelsDialog()
 }
 

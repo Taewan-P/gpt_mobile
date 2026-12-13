@@ -1155,6 +1155,43 @@ class LiteRtLmAdapterTest {
     }
 
     @Test
+    fun `missing native library on gpu falls back to cpu`() = runBlocking {
+        val runtime = FakeLocalRuntime().apply {
+            failLoadEngineIf = { spec ->
+                if (spec.accelerator == LocalAccelerators.GPU) {
+                    UnsatisfiedLinkError("libOpenCL.so")
+                } else {
+                    null
+                }
+            }
+            scriptedEvents = listOf(listOf(LocalRuntimeEvent.TextDelta("ok"), LocalRuntimeEvent.Done))
+        }
+
+        val events = adapter(runtime).openSession(turns("hello"), localPlatform())
+            .streamRound(emptyList(), emptyList()).toList()
+
+        assertEquals(listOf(LocalAccelerators.GPU, LocalAccelerators.CPU), runtime.loadEngineCalls.map { it.accelerator })
+        assertTrue(events.any { it is ProviderEvent.TextDelta && it.text == "ok" })
+        assertFalse(events.any { it is ProviderEvent.Failed })
+    }
+
+    @Test
+    fun `out of memory during engine load does not try another accelerator`() = runBlocking {
+        val runtime = FakeLocalRuntime().apply {
+            failLoadEngineIf = { OutOfMemoryError("engine") }
+        }
+
+        try {
+            adapter(runtime).openSession(turns("hello"), localPlatform())
+                .streamRound(emptyList(), emptyList()).toList()
+            error("Expected OutOfMemoryError")
+        } catch (_: OutOfMemoryError) {
+            assertEquals(listOf(LocalAccelerators.GPU), runtime.loadEngineCalls.map { it.accelerator })
+            assertTrue(runtime.sendMessageCalls.isEmpty())
+        }
+    }
+
+    @Test
     fun `gpu engine load failure falls back to cpu emits notice and later turns use cpu`() = runBlocking {
         val runtime = FakeLocalRuntime().apply {
             failLoadEngineIf = { spec ->
