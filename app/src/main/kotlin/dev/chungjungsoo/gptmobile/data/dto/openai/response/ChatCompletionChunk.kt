@@ -50,14 +50,18 @@ data class Delta(
     @SerialName("reasoning")
     val reasoning: String? = null,
 
+    @SerialName("reasoning_content")
+    val reasoningContent: String? = null,
+
     @SerialName("tool_calls")
     val toolCalls: List<ChatToolCallDelta>? = null
 )
 
 @Serializable
 data class ChatToolCallDelta(
+    // Some compatible routers omit index on the delta that carries the function name.
     @SerialName("index")
-    val index: Int,
+    val index: Int? = null,
     @SerialName("id")
     val id: String? = null,
     @SerialName("type")

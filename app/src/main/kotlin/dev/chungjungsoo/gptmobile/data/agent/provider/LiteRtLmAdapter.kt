@@ -247,7 +247,12 @@ class LiteRtLmAdapter(
                 } catch (error: LocalEngineLoadException) {
                     isConversationDirty = true
                     send(ProviderEvent.Failed(error.message ?: engineLoadFailedError))
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
+                    // LiteRT-LM failures can surface as Error (UnsatisfiedLinkError),
+                    // which Exception handlers never see and which would otherwise take
+                    // the whole process down. VM errors are not recoverable though: they
+                    // mean the VM is already broken, so never swallow them here.
+                    if (error is VirtualMachineError || error is ThreadDeath) throw error
                     isConversationDirty = true
                     send(ProviderEvent.Failed(error.message ?: "Local inference failed"))
                 }
