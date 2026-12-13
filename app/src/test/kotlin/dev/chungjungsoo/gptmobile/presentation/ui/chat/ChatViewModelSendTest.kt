@@ -132,7 +132,7 @@ class ChatViewModelSendTest {
         withTimeout(3_000) { persistEntered.await() }
         onMain { vm.cancelActiveRuns() }
         persistGate.complete(Unit)
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
         settle()
 
         assertTrue("no reply may start after stop", repo.markRunningCalls.isEmpty())
@@ -149,6 +149,7 @@ class ChatViewModelSendTest {
         // Room and StateFlow hand collectors the latest snapshot only. Here the first snapshot the
         // screen gets already shows the run as FAILED, and the main thread is busy while it runs.
         repo.publishRunsOnlyWhenFinished = true
+        repo.onPersisted = { mainExecutor.execute { Thread.sleep(400) } }
         repo.onRunStart = { mainExecutor.execute { Thread.sleep(400) } }
         val vm = readyViewModel(repo)
 
@@ -174,7 +175,7 @@ class ChatViewModelSendTest {
 
         send(vm, "hello")
         eventually(6_000) { repo.markRunningCalls.isNotEmpty() }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
     }
 
     @Test
@@ -197,7 +198,7 @@ class ChatViewModelSendTest {
         persistGate.complete(Unit)
 
         eventually { repo.markRunningCalls.isNotEmpty() }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
     }
 
     @Test
@@ -210,7 +211,7 @@ class ChatViewModelSendTest {
 
         send(vm, "hello")
         eventually { repo.newRuns().any { it.status == AgentRunStatus.FAILED } }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         assertTrue(repo.markRunningCalls.isEmpty())
         assertEquals(1, notices.size)
@@ -233,7 +234,7 @@ class ChatViewModelSendTest {
         onMain { vm.showPreviousAssistantRevision(0, 0) }
         delay(300)
         validationGate.complete(Unit)
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
         settle()
 
         assertTrue(
@@ -258,7 +259,7 @@ class ChatViewModelSendTest {
         withTimeout(3_000) { validationEntered.await() }
         onMain { vm.question.setTextAndPlaceCursorAtEnd("second draft") }
         validationGate.complete(Unit)
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         assertEquals("first\n\nsecond draft", onMain { vm.question.text.toString() })
     }
@@ -285,7 +286,7 @@ class ChatViewModelSendTest {
         withTimeout(3_000) { validationEntered.await() }
         onMain { vm.setDraftAttachments(listOf(added)) }
         validationGate.complete(Unit)
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         assertEquals(listOf(sent, added), vm.selectedAttachments.value)
     }
@@ -297,7 +298,7 @@ class ChatViewModelSendTest {
 
         send(vm, "first line\nsecond line")
         eventually { repo.replyRequests.isNotEmpty() }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         val context = repo.replyRequests.single()
         assertEquals(CHAT_ID, context.first().chatId)
@@ -361,7 +362,7 @@ class ChatViewModelSendTest {
             vm.question.setTextAndPlaceCursorAtEnd("hello")
             vm.askQuestion()
         }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
         settle()
 
         val state = onMain { observe(vm) }
@@ -380,7 +381,7 @@ class ChatViewModelSendTest {
         val vm = readyViewModel(repo)
 
         send(vm, "hello")
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         val state = onMain { observe(vm) }
         assertEquals("hello", state.composer)
@@ -397,7 +398,7 @@ class ChatViewModelSendTest {
         settings.fetchFailure = IllegalStateException("Keystore decrypt failed")
 
         send(vm, "hello")
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
 
         val state = onMain { observe(vm) }
         assertEquals("hello", state.composer)
@@ -420,7 +421,7 @@ class ChatViewModelSendTest {
         needsCapacity = false
         onMain { vm.saveChatContextSettings(32_000, resumableReplies = false, compactNow = false) }
         eventually { repo.persistCalls.isNotEmpty() }
-        eventually { onMain { observe(vm) }.isIdle }
+        awaitIdle(vm)
         assertEquals(listOf("hello"), repo.persistCalls.map { it.userMessage.content })
         assertEquals("", onMain { vm.question.text.toString() })
     }
@@ -449,7 +450,7 @@ class ChatViewModelSendTest {
         listOf("one", "two", "three").forEach { text ->
             send(vm, text)
             eventually { repo.replyRequests.any { it.last().content == text } }
-            eventually { onMain { observe(vm) }.isIdle }
+            awaitIdle(vm)
         }
         settle()
 
@@ -493,6 +494,12 @@ class ChatViewModelSendTest {
     }
 
     private suspend fun <T> onMain(block: () -> T): T = withContext(mainDispatcher) { block() }
+
+    // groupedMessages is derived with stateIn, so it catches up one main-thread dispatch later.
+    private suspend fun awaitIdle(vm: ChatViewModel) {
+        eventually { onMain { observe(vm) }.isIdle }
+        settle()
+    }
 
     private suspend fun settle() {
         repeat(6) {
@@ -641,6 +648,9 @@ class ChatViewModelSendTest {
         @Volatile
         var onRunStart: () -> Unit = {}
 
+        @Volatile
+        var onPersisted: () -> Unit = {}
+
         private val unpublishedRuns = CopyOnWriteArrayList<AgentRun>()
 
         @Volatile
@@ -754,7 +764,7 @@ class ChatViewModelSendTest {
         override suspend fun persistAgentTurn(request: PersistAgentTurnRequest): PersistAgentTurnResult {
             record("persistAgentTurn")
             persistCalls += request
-            return persist(request)
+            return persist(request).also { onPersisted() }
         }
 
         override suspend fun markAgentRunRunning(runId: String, startedAt: Long): Boolean {
