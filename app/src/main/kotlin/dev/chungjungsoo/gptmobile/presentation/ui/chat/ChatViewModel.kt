@@ -62,6 +62,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -728,7 +731,9 @@ class ChatViewModel @Inject constructor(
         val turnIndex = _groupedMessages.value.assistantMessages.lastIndex
 
         viewModelScope.launch {
-            _platformsInApp.update { settingRepository.fetchPlatformV2s() }
+            if (!loadedPlatformsReadyForSend(enabledPlatformsInChat, _platformsInApp.value)) {
+                _platformsInApp.update { settingRepository.fetchPlatformV2s() }
+            }
             val platforms = resolveSelectedPlatforms(enabledPlatformsInChat, _platformsInApp.value)
                 .map { IndexedValue(it.index, resolvePlatformModel(it.value)) }
             val unavailableIndexes = enabledPlatformsInChat.indices - platforms.mapTo(mutableSetOf()) { it.index }
@@ -1028,8 +1033,20 @@ class ChatViewModel @Inject constructor(
                 val platforms = enabledPlatformsInChat.mapNotNull { uid ->
                     _platformsInApp.value.firstOrNull { it.uid == uid }?.let(::resolvePlatformModel)
                 }
-                for (platform in platforms) {
-                    val issue = chatRepository.validateDraftCapacity(platform, message) ?: continue
+                val issues = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        platforms.map { platform ->
+                            async {
+                                platform to chatRepository.validateDraftCapacity(platform, message)
+                            }
+                        }.awaitAll()
+                    }
+                }
+                val blocking = issues.firstNotNullOfOrNull { (platform, issue) ->
+                    issue?.let { platform to it }
+                }
+                if (blocking != null) {
+                    val (platform, issue) = blocking
                     if (issue.status == CompactionStatus.NEEDS_CAPACITY) {
                         sendAfterContextSetup = true
                         _chatContextState.value = ChatContextState(platform, chatRepository.getModelContextSettings(platform))
@@ -1151,6 +1168,25 @@ class ChatViewModel @Inject constructor(
             initializeChatPlatformModels(allPlatforms)
             updateLocalNetworkRequirement(allPlatforms)
             _enabledPlatformsInApp.update { allPlatforms.filter { it.enabled } }
+            warmDraftCapacity(allPlatforms)
+        }
+    }
+
+    private fun warmDraftCapacity(platforms: List<PlatformV2>) {
+        val selected = enabledPlatformsInChat.mapNotNull { uid ->
+            platforms.firstOrNull { it.uid == uid }?.let(::resolvePlatformModel)
+        }
+        if (selected.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val probe = MessageV2(chatId = chatRoomId, content = " ", platformType = null)
+            selected.forEach { platform ->
+                try {
+                    chatRepository.validateDraftCapacity(platform, probe)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -1419,6 +1455,18 @@ internal fun resolvePlatformModel(
     if (chatModel.isBlank() || chatModel == platform.model) return platform
 
     return platform.copy(model = chatModel)
+}
+
+internal fun loadedPlatformsReadyForSend(
+    selectedProfileUids: List<String>,
+    loaded: List<PlatformV2>
+): Boolean {
+    if (selectedProfileUids.isEmpty()) return false
+    val byUid = loaded.associateBy(PlatformV2::uid)
+    return selectedProfileUids.all { uid ->
+        val platform = byUid[uid] ?: return false
+        platform.secretRef == null || !platform.token.isNullOrEmpty()
+    }
 }
 
 internal fun resolveSelectedPlatforms(

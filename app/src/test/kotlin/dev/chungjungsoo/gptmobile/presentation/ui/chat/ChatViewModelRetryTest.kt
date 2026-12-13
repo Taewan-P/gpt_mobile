@@ -52,6 +52,27 @@ class ChatViewModelRetryTest {
     }
 
     @Test
+    fun `send reuses decrypted platforms instead of waiting to fetch them again`() {
+        val loaded = PlatformV2(
+            uid = "profile",
+            name = "Mock",
+            compatibleType = ClientType.CUSTOM,
+            apiUrl = "http://10.0.2.2:8765/v1",
+            token = "test-key",
+            model = "mock-model"
+        )
+
+        assertTrue(loadedPlatformsReadyForSend(listOf("profile"), listOf(loaded)))
+        assertFalse(loadedPlatformsReadyForSend(listOf("profile"), emptyList()))
+        assertFalse(
+            loadedPlatformsReadyForSend(
+                listOf("profile"),
+                listOf(loaded.copy(token = null, secretRef = "profile_profile"))
+            )
+        )
+    }
+
+    @Test
     fun `loading state reattaches to queued and running profile runs`() {
         val latestRow = listOf(
             MessageV2(id = 10, chatId = 7, content = "", platformType = "profile-1", currentRunId = "run-1"),
