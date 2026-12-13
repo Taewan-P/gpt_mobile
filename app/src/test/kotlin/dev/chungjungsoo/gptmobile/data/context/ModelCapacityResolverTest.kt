@@ -7,7 +7,9 @@ import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalAccelerators
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.repository.FakeModelCatalogRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -124,6 +126,125 @@ class ModelCapacityResolverTest {
         assertEquals(32000, resolution.capacity.overrideContextWindowTokens)
         assertNull(resolution.capacity.detectedContextWindowTokens)
         assertEquals(32000, resolution.capacity.effectiveContextWindowTokens)
+    }
+
+    @Test
+    fun `stored override does not wait on a remote context lookup`() = runBlocking {
+        val store = InMemoryCompactionStore()
+        var lookups = 0
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                delay(5_000)
+                131072
+            }
+        )
+        val platform = groqPlatform()
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = null,
+                overrideContextWindowTokens = 32000
+            )
+        )
+
+        val resolution = withTimeout(500) {
+            resolver.resolve(platform) as ModelCapacityResolution.Known
+        }
+
+        assertEquals(32000, resolution.capacity.effectiveContextWindowTokens)
+        assertNull(resolution.capacity.detectedContextWindowTokens)
+        assertEquals(0, lookups)
+    }
+
+    @Test
+    fun `missing hosted window gives up instead of waiting forever`() = runBlocking {
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                delay(60_000)
+                131072
+            }
+        )
+
+        val resolution = withTimeout(12_000) { resolver.resolve(groqPlatform()) }
+
+        assertTrue(resolution is ModelCapacityResolution.Unknown)
+    }
+
+    @Test
+    fun `save override replaces a cached window`() = runBlocking {
+        val store = InMemoryCompactionStore()
+        val cache = ModelCapacityCache()
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup { 131072 },
+            hostedCache = cache
+        )
+        val platform = groqPlatform()
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = null,
+                overrideContextWindowTokens = 32000
+            )
+        )
+        val cached = resolver.resolve(platform) as ModelCapacityResolution.Known
+        assertEquals(32000, cached.capacity.effectiveContextWindowTokens)
+
+        resolver.saveOverride(platform, 1000)
+        val updated = resolver.resolve(platform) as ModelCapacityResolution.Known
+
+        assertEquals(1000, updated.capacity.overrideContextWindowTokens)
+        assertEquals(1000, updated.capacity.effectiveContextWindowTokens)
+    }
+
+    @Test
+    fun `platform invalidation drops a cached window`() = runBlocking {
+        val store = InMemoryCompactionStore()
+        val cache = ModelCapacityCache()
+        var lookups = 0
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                131072
+            },
+            hostedCache = cache
+        )
+        val platform = groqPlatform()
+        resolver.resolve(platform)
+        assertEquals(1, lookups)
+        resolver.resolve(platform)
+        assertEquals(1, lookups)
+
+        cache.invalidatePlatform(platform.uid)
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = 131072,
+                overrideContextWindowTokens = 4000
+            )
+        )
+        val refreshed = resolver.resolve(platform) as ModelCapacityResolution.Known
+
+        assertEquals(4000, refreshed.capacity.overrideContextWindowTokens)
+        assertEquals(1, lookups)
     }
 
     @Test

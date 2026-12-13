@@ -2,6 +2,7 @@ package dev.chungjungsoo.gptmobile.presentation.ui.chat
 
 import dev.chungjungsoo.gptmobile.data.agent.AgentRunTerminalUpdate
 import dev.chungjungsoo.gptmobile.data.agent.toTerminalUpdate
+import dev.chungjungsoo.gptmobile.data.context.CompactionStatus
 import dev.chungjungsoo.gptmobile.data.database.entity.ACTIVE_REVISION_LATEST
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRun
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRunStatus
@@ -49,6 +50,138 @@ class ChatViewModelRetryTest {
 
         assertEquals("Retried first answer", grouped.assistantMessages[0].single().content)
         assertEquals("Second answer", grouped.assistantMessages[1].single().content)
+    }
+
+    @Test
+    fun `resume invalidation refetches platforms even when a token is already in memory`() {
+        val loaded = PlatformV2(
+            uid = "profile",
+            name = "Mock",
+            compatibleType = ClientType.CUSTOM,
+            apiUrl = "http://10.0.2.2:8765/v1",
+            token = "old-key",
+            model = "mock-model"
+        )
+
+        assertTrue(
+            shouldRefetchPlatformsForSend(
+                appliedRevision = 1,
+                requiredRevision = 2,
+                selectedProfileUids = listOf("profile"),
+                loaded = listOf(loaded)
+            )
+        )
+        assertFalse(
+            shouldRefetchPlatformsForSend(
+                appliedRevision = 2,
+                requiredRevision = 2,
+                selectedProfileUids = listOf("profile"),
+                loaded = listOf(loaded)
+            )
+        )
+    }
+
+    @Test
+    fun `every blocking send failure explains itself and restores the composer`() {
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(content = "hello", createdAt = 10, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+        val photo = ChatAttachmentDraft(sourceFilePath = "/tmp/photo.png", status = ChatAttachmentDraft.Status.Ready)
+        listOf(
+            Triple(CompactionStatus.NEEDS_CAPACITY, null as String?, true),
+            Triple(CompactionStatus.INPUT_TOO_LARGE, "The current message cannot fit in this model's context window. Original draft was kept.", false),
+            Triple(CompactionStatus.FAILED, "Could not check this model's context window.", false),
+            Triple(null, null, false),
+            Triple(null, "Keystore decrypt failed", false),
+            Triple(null, "database is locked", false)
+        ).forEach { (status, message, opensDialog) ->
+            val presentation = sendFailurePresentation(status, message)
+            val rolledBack = rollBackSendScreen(
+                groupedMessages = grouped,
+                questionText = "hello",
+                attachments = listOf(photo),
+                createdAt = 10,
+                notice = presentation.notice,
+                opensContextDialog = presentation.opensContextDialog
+            )
+            assertEquals(opensDialog, rolledBack.opensContextDialog)
+            assertEquals(opensDialog, presentation.opensContextDialog)
+            assertEquals(
+                when {
+                    !message.isNullOrBlank() -> message
+                    status == CompactionStatus.NEEDS_CAPACITY -> "Enter this model's context window before continuing."
+                    status == CompactionStatus.INPUT_TOO_LARGE -> "This message is too large for the model's context window."
+                    else -> "Failed to save this turn."
+                },
+                rolledBack.notice
+            )
+            assertTrue(rolledBack.groupedMessages.userMessages.isEmpty())
+            assertTrue(rolledBack.groupedMessages.assistantMessages.isEmpty())
+            assertEquals("hello", rolledBack.questionText)
+            assertEquals(listOf(photo), rolledBack.attachments)
+        }
+    }
+
+    @Test
+    fun `needs capacity drops the optimistic bubble and keeps the draft text`() {
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(content = "hello", createdAt = 10, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+
+        val rolledBack = dropOptimisticTurn(grouped, createdAt = 10, questionText = "hello")
+
+        assertTrue(rolledBack.userMessages.isEmpty())
+        assertTrue(rolledBack.assistantMessages.isEmpty())
+        assertEquals(
+            grouped,
+            dropOptimisticTurn(grouped, createdAt = 11, questionText = "hello")
+        )
+    }
+
+    @Test
+    fun `database snapshot keeps an optimistic bubble that is not saved yet`() {
+        val persisted = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(id = 1, content = "earlier", createdAt = 1, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(id = 2, content = "answer", platformType = "profile")))
+        )
+        val optimisticUser = MessageV2(content = "hello", createdAt = 10, platformType = null)
+        val current = persisted.copy(
+            userMessages = persisted.userMessages + optimisticUser,
+            assistantMessages = persisted.assistantMessages + listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+
+        val retained = retainOptimisticTurn(persisted, current, createdAt = 10, questionText = "hello")
+
+        assertEquals("hello", retained.userMessages.last().content)
+        assertEquals(0, retained.userMessages.last().id)
+        val saved = persisted.copy(
+            userMessages = persisted.userMessages + optimisticUser.copy(id = 3),
+            assistantMessages = persisted.assistantMessages + listOf(listOf(MessageV2(id = 4, content = "", platformType = "profile", createdAt = 10)))
+        )
+        assertEquals(3, retainOptimisticTurn(saved, current, createdAt = 10, questionText = "hello").userMessages.last().id)
+    }
+
+    @Test
+    fun `send reuses decrypted platforms instead of waiting to fetch them again`() {
+        val loaded = PlatformV2(
+            uid = "profile",
+            name = "Mock",
+            compatibleType = ClientType.CUSTOM,
+            apiUrl = "http://10.0.2.2:8765/v1",
+            token = "test-key",
+            model = "mock-model"
+        )
+
+        assertTrue(loadedPlatformsReadyForSend(listOf("profile"), listOf(loaded)))
+        assertFalse(loadedPlatformsReadyForSend(listOf("profile"), emptyList()))
+        assertFalse(
+            loadedPlatformsReadyForSend(
+                listOf("profile"),
+                listOf(loaded.copy(token = null, secretRef = "profile_profile"))
+            )
+        )
     }
 
     @Test

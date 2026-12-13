@@ -9,6 +9,7 @@ import dagger.hilt.components.SingletonComponent
 import dev.chungjungsoo.gptmobile.data.agent.tool.AgentToolResolver
 import dev.chungjungsoo.gptmobile.data.context.ContextBuilder
 import dev.chungjungsoo.gptmobile.data.context.HttpRemoteContextWindowLookup
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache
 import dev.chungjungsoo.gptmobile.data.context.RoomCompactionStore
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentPersistenceDao
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentRunDao
@@ -64,7 +65,8 @@ object ChatRepositoryModule {
         deviceSocModel: String,
         compactionDao: CompactionDao,
         networkClient: NetworkClient,
-        localModelReplacementCoordinator: LocalModelReplacementCoordinator
+        localModelReplacementCoordinator: LocalModelReplacementCoordinator,
+        modelCapacityCache: ModelCapacityCache
     ): ChatRepository = ChatRepositoryImpl(
         context,
         chatRoomDao,
@@ -89,6 +91,7 @@ object ChatRepositoryModule {
         deviceSocModel,
         RoomCompactionStore(compactionDao),
         HttpRemoteContextWindowLookup(networkClient),
-        localModelReplacementCoordinator
+        localModelReplacementCoordinator,
+        modelCapacityCache
     )
 }

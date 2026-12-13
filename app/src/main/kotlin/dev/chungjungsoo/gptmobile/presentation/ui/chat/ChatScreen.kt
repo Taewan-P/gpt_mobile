@@ -630,11 +630,7 @@ private fun ChatMessagePair(
     }
 }
 
-private fun chatMessagePairKey(message: MessageV2, index: Int): String = if (message.id > 0) {
-    "message-${message.id}"
-} else {
-    "message-${message.createdAt}-$index"
-}
+private fun chatMessagePairKey(message: MessageV2, index: Int): String = "turn-${message.createdAt}-$index"
 
 internal fun shouldShowReplyLoadingIndicator(
     isActiveMessage: Boolean,

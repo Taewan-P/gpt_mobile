@@ -1,6 +1,7 @@
 package dev.chungjungsoo.gptmobile.data.repository
 
 import dev.chungjungsoo.gptmobile.data.ModelConstants
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache
 import dev.chungjungsoo.gptmobile.data.database.dao.ChatPlatformModelV2Dao
 import dev.chungjungsoo.gptmobile.data.database.dao.PlatformV2Dao
 import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
@@ -18,7 +19,8 @@ class SettingRepositoryImpl @Inject constructor(
     private val settingDataSource: SettingDataSource,
     private val platformV2Dao: PlatformV2Dao,
     private val chatPlatformModelV2Dao: ChatPlatformModelV2Dao,
-    private val secretVault: SecretVault
+    private val secretVault: SecretVault,
+    private val modelCapacityCache: ModelCapacityCache = ModelCapacityCache()
 ) : SettingRepository {
 
     override suspend fun fetchPlatforms(): List<Platform> = ApiType.entries.map { apiType ->
@@ -160,6 +162,9 @@ class SettingRepositoryImpl @Inject constructor(
             ?: platform.id.takeIf { it > 0 }?.let { platformV2Dao.getPlatform(it)?.secretRef }
         val securedPlatform = securePlatform(platform)
         platformV2Dao.editPlatform(securedPlatform)
+        // Model, URL, and client type are part of the capacity cache key. Drop the whole profile
+        // so a renamed model cannot keep serving the previous window.
+        modelCapacityCache.invalidatePlatform(platform.uid)
         if (previousSecretRef != securedPlatform.secretRef) {
             previousSecretRef?.let { secretVault.delete(it) }
         }
@@ -170,6 +175,7 @@ class SettingRepositoryImpl @Inject constructor(
             ?: platform.id.takeIf { it > 0 }?.let { platformV2Dao.getPlatform(it)?.secretRef }
         chatPlatformModelV2Dao.deleteByPlatformUid(platform.uid)
         platformV2Dao.deletePlatform(platform)
+        modelCapacityCache.invalidatePlatform(platform.uid)
         secretRef?.let { secretVault.delete(it) }
     }
 
