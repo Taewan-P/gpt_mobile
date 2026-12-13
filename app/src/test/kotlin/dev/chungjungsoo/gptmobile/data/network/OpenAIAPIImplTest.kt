@@ -1,7 +1,12 @@
 package dev.chungjungsoo.gptmobile.data.network
 
 import com.sun.net.httpserver.HttpServer
+import dev.chungjungsoo.gptmobile.data.dto.openai.common.ImageContent
+import dev.chungjungsoo.gptmobile.data.dto.openai.common.ImageUrl
+import dev.chungjungsoo.gptmobile.data.dto.openai.common.Role
+import dev.chungjungsoo.gptmobile.data.dto.openai.common.TextContent
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ChatCompletionRequest
+import dev.chungjungsoo.gptmobile.data.dto.openai.request.ChatMessage
 import dev.chungjungsoo.gptmobile.data.dto.openai.request.ResponsesRequest
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.ResponseErrorEvent
 import dev.chungjungsoo.gptmobile.data.dto.openai.response.UnknownEvent
@@ -12,12 +17,14 @@ import io.ktor.client.engine.cio.CIO
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -117,6 +124,44 @@ class OpenAIAPIImplTest {
     }
 
     @Test
+    fun `mistral chat completions send string image urls and keep thinking chunks`() {
+        val requestBody = AtomicReference("")
+        val stream = """
+            data: {"id":"c1","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"step"}]}]},"finish_reason":null}]}
+
+            data: {"id":"c1","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"391"}]},"finish_reason":"stop"}]}
+
+        """.trimIndent()
+        withServer(stream, onRequest = requestBody::set) { api, config ->
+            val chunks = api.streamChatCompletion(
+                ChatCompletionRequest(
+                    model = "mistral-large-latest",
+                    messages = listOf(
+                        ChatMessage(
+                            role = Role.USER,
+                            content = listOf(
+                                TextContent("see"),
+                                ImageContent(ImageUrl("data:image/png;base64,aaaa"))
+                            )
+                        )
+                    )
+                ),
+                5,
+                config.copy(mistralChatCompletions = true)
+            ).toList()
+
+            assertEquals("step", chunks[0].choices?.single()?.delta?.reasoning)
+            assertEquals(null, chunks[0].choices?.single()?.delta?.content)
+            assertEquals("391", chunks[1].choices?.single()?.delta?.content)
+            assertEquals(null, chunks[1].choices?.single()?.delta?.reasoning)
+        }
+        val body = requestBody.get()
+        assertTrue(body, body.contains(""""image_url":"data:image/png;base64,aaaa""""))
+        assertFalse(body, body.contains(""""image_url":{"""))
+        assertTrue(body, body.contains(""""text":"see""""))
+    }
+
+    @Test
     fun `connection failures are still emitted as network errors`() = withServer("") { api, config ->
         val port = ServerSocket(0).use { it.localPort }
         val unreachable = config.copy(apiUrl = "http://127.0.0.1:$port/")
@@ -150,11 +195,12 @@ class OpenAIAPIImplTest {
         body: String,
         status: Int = 200,
         contentType: String? = null,
+        onRequest: (String) -> Unit = {},
         block: suspend (OpenAIAPIImpl, ProviderRequestConfig) -> Unit
     ) {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
-            exchange.requestBody.use { it.readBytes() }
+            onRequest(exchange.requestBody.use { it.readBytes() }.decodeToString())
             val responseType = contentType ?: if (status == 200) "text/event-stream" else "application/json"
             exchange.responseHeaders.set("Content-Type", responseType)
             val bytes = body.toByteArray()
