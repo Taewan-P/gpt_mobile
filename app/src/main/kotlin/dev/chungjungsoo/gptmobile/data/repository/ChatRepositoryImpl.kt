@@ -78,7 +78,10 @@ import dev.chungjungsoo.gptmobile.di.DeviceSocModel
 import dev.chungjungsoo.gptmobile.util.FileUtils
 import dev.chungjungsoo.gptmobile.util.stripAssistantErrorNote
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
@@ -780,7 +783,14 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun validateDraftCapacity(platform: PlatformV2, message: MessageV2): CompactionResult? {
         // MCP servers are listed over the network. A slow one only makes this estimate leave out
         // its tool definitions; the reply lists the tools again before it calls the provider.
-        val resolvedTools = withTimeoutOrNull(DRAFT_TOOL_DISCOVERY_TIMEOUT_MS) { agentToolResolver.resolve(platform.uid) }
+        val resolvedTools = try {
+            withTimeoutOrNull(DRAFT_TOOL_DISCOVERY_TIMEOUT_MS) { agentToolResolver.resolve(platform.uid) }
+        } catch (error: CancellationException) {
+            // A draft check for another profile on the same MCP connection timed out and cancelled
+            // the shared connect. Only a cancellation of this send stops the check.
+            currentCoroutineContext().ensureActive()
+            null
+        }
         val toolDefinitionTokens = resolvedTools?.let(::estimateAssignedToolDefinitionTokens) ?: 0
         val hasTools = resolvedTools?.isNotEmpty() ?: true
         return compactionCoordinator.validateDraft(platform, message, toolDefinitionTokens, outputReserveTokens(platform, hasTools))?.toResult()
