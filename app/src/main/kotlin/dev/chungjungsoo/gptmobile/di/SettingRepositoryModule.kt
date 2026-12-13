@@ -4,6 +4,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache
 import dev.chungjungsoo.gptmobile.data.database.dao.ChatPlatformModelV2Dao
 import dev.chungjungsoo.gptmobile.data.database.dao.PlatformV2Dao
 import dev.chungjungsoo.gptmobile.data.datastore.SettingDataSource
@@ -27,6 +28,13 @@ object SettingRepositoryModule {
         settingDataSource: SettingDataSource,
         platformV2Dao: PlatformV2Dao,
         chatPlatformModelV2Dao: ChatPlatformModelV2Dao,
-        secretVault: SecretVault
-    ): SettingRepository = SettingRepositoryImpl(settingDataSource, platformV2Dao, chatPlatformModelV2Dao, secretVault)
+        secretVault: SecretVault,
+        modelCapacityCache: ModelCapacityCache
+    ): SettingRepository = SettingRepositoryImpl(
+        settingDataSource,
+        platformV2Dao,
+        chatPlatformModelV2Dao,
+        secretVault,
+        modelCapacityCache
+    )
 }

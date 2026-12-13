@@ -198,6 +198,48 @@ class SettingRepositorySecretMigrationTest {
         assertEquals("replacement-secret", vault.values.getValue("profile_profile-1").decodeToString())
     }
 
+    @Test
+    fun `updating or deleting a platform drops its cached context window`() = runBlocking {
+        val dao = FakePlatformV2Dao(mutableListOf(testPlatform(token = "secret")))
+        val cache = dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache()
+        val platform = dao.platforms.single()
+        cache.put(
+            platform,
+            dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Known(
+                dev.chungjungsoo.gptmobile.data.context.ModelCapacity(
+                    platformUid = platform.uid,
+                    endpoint = platform.apiUrl,
+                    model = platform.model,
+                    detectedContextWindowTokens = 128000
+                )
+            )
+        )
+        val repository = SettingRepositoryImpl(
+            settingDataSource = FakeSettingDataSource(),
+            platformV2Dao = dao,
+            chatPlatformModelV2Dao = FakeChatPlatformModelV2Dao(),
+            secretVault = FakeSecretVault(),
+            modelCapacityCache = cache
+        )
+
+        repository.updatePlatformV2(platform.copy(model = "gpt-5.1"))
+
+        assertNull(cache.get(platform))
+        cache.put(
+            platform.copy(model = "gpt-5.1"),
+            dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolution.Known(
+                dev.chungjungsoo.gptmobile.data.context.ModelCapacity(
+                    platformUid = platform.uid,
+                    endpoint = platform.apiUrl,
+                    model = "gpt-5.1",
+                    detectedContextWindowTokens = 128000
+                )
+            )
+        )
+        repository.deletePlatformV2(dao.platforms.single())
+        assertNull(cache.get(platform.copy(model = "gpt-5.1")))
+    }
+
     private fun createRepository(
         dao: FakePlatformV2Dao,
         vault: FakeSecretVault,

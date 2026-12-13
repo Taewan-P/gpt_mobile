@@ -180,6 +180,74 @@ class ModelCapacityResolverTest {
     }
 
     @Test
+    fun `save override replaces a cached window`() = runBlocking {
+        val store = InMemoryCompactionStore()
+        val cache = ModelCapacityCache()
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup { 131072 },
+            hostedCache = cache
+        )
+        val platform = groqPlatform()
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = null,
+                overrideContextWindowTokens = 32000
+            )
+        )
+        val cached = resolver.resolve(platform) as ModelCapacityResolution.Known
+        assertEquals(32000, cached.capacity.effectiveContextWindowTokens)
+
+        resolver.saveOverride(platform, 1000)
+        val updated = resolver.resolve(platform) as ModelCapacityResolution.Known
+
+        assertEquals(1000, updated.capacity.overrideContextWindowTokens)
+        assertEquals(1000, updated.capacity.effectiveContextWindowTokens)
+    }
+
+    @Test
+    fun `platform invalidation drops a cached window`() = runBlocking {
+        val store = InMemoryCompactionStore()
+        val cache = ModelCapacityCache()
+        var lookups = 0
+        val resolver = ModelCapacityResolver(
+            store,
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                131072
+            },
+            hostedCache = cache
+        )
+        val platform = groqPlatform()
+        resolver.resolve(platform)
+        assertEquals(1, lookups)
+        resolver.resolve(platform)
+        assertEquals(1, lookups)
+
+        cache.invalidatePlatform(platform.uid)
+        store.saveCapacity(
+            ModelCapacity(
+                platformUid = platform.uid,
+                endpoint = platform.apiUrl,
+                model = platform.model,
+                detectedContextWindowTokens = 131072,
+                overrideContextWindowTokens = 4000
+            )
+        )
+        val refreshed = resolver.resolve(platform) as ModelCapacityResolution.Known
+
+        assertEquals(4000, refreshed.capacity.overrideContextWindowTokens)
+        assertEquals(1, lookups)
+    }
+
+    @Test
     fun `unknown hosted model does not guess a limit`() = runBlocking {
         val resolution = resolver().resolve(openaiPlatform())
         assertTrue(resolution is ModelCapacityResolution.Unknown)

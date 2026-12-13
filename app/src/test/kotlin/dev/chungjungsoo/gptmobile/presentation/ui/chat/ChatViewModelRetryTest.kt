@@ -52,6 +52,75 @@ class ChatViewModelRetryTest {
     }
 
     @Test
+    fun `resume invalidation refetches platforms even when a token is already in memory`() {
+        val loaded = PlatformV2(
+            uid = "profile",
+            name = "Mock",
+            compatibleType = ClientType.CUSTOM,
+            apiUrl = "http://10.0.2.2:8765/v1",
+            token = "old-key",
+            model = "mock-model"
+        )
+
+        assertTrue(
+            shouldRefetchPlatformsForSend(
+                appliedRevision = 1,
+                requiredRevision = 2,
+                selectedProfileUids = listOf("profile"),
+                loaded = listOf(loaded)
+            )
+        )
+        assertFalse(
+            shouldRefetchPlatformsForSend(
+                appliedRevision = 2,
+                requiredRevision = 2,
+                selectedProfileUids = listOf("profile"),
+                loaded = listOf(loaded)
+            )
+        )
+    }
+
+    @Test
+    fun `needs capacity drops the optimistic bubble and keeps the draft text`() {
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(content = "hello", createdAt = 10, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+
+        val rolledBack = dropOptimisticTurn(grouped, createdAt = 10, questionText = "hello")
+
+        assertTrue(rolledBack.userMessages.isEmpty())
+        assertTrue(rolledBack.assistantMessages.isEmpty())
+        assertEquals(
+            grouped,
+            dropOptimisticTurn(grouped, createdAt = 11, questionText = "hello")
+        )
+    }
+
+    @Test
+    fun `database snapshot keeps an optimistic bubble that is not saved yet`() {
+        val persisted = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(id = 1, content = "earlier", createdAt = 1, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(id = 2, content = "answer", platformType = "profile")))
+        )
+        val optimisticUser = MessageV2(content = "hello", createdAt = 10, platformType = null)
+        val current = persisted.copy(
+            userMessages = persisted.userMessages + optimisticUser,
+            assistantMessages = persisted.assistantMessages + listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+
+        val retained = retainOptimisticTurn(persisted, current, createdAt = 10, questionText = "hello")
+
+        assertEquals("hello", retained.userMessages.last().content)
+        assertEquals(0, retained.userMessages.last().id)
+        val saved = persisted.copy(
+            userMessages = persisted.userMessages + optimisticUser.copy(id = 3),
+            assistantMessages = persisted.assistantMessages + listOf(listOf(MessageV2(id = 4, content = "", platformType = "profile", createdAt = 10)))
+        )
+        assertEquals(3, retainOptimisticTurn(saved, current, createdAt = 10, questionText = "hello").userMessages.last().id)
+    }
+
+    @Test
     fun `send reuses decrypted platforms instead of waiting to fetch them again`() {
         val loaded = PlatformV2(
             uid = "profile",

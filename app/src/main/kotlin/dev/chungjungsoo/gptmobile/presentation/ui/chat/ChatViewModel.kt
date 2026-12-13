@@ -218,6 +218,15 @@ class ChatViewModel @Inject constructor(
     val isLoaded = _isLoaded.asStateFlow()
 
     private var pendingQuestionText: String? = null
+    private var optimisticSend: OptimisticSend? = null
+    private var platformRefreshRevision = 0
+    private var appliedPlatformRefreshRevision = -1
+
+    private data class OptimisticSend(
+        val questionText: String,
+        val attachments: List<ChatAttachmentDraft>,
+        val createdAt: Long
+    )
 
     init {
         fetchChatRoom()
@@ -272,7 +281,8 @@ class ChatViewModel @Inject constructor(
     }
 
     fun refreshLocalNetworkRequirement() {
-        fetchEnabledPlatformsInApp()
+        platformRefreshRevision += 1
+        fetchEnabledPlatformsInApp(platformRefreshRevision)
     }
 
     override fun onCleared() {
@@ -826,6 +836,7 @@ class ChatViewModel @Inject constructor(
                     )
                 },
                 onFailure = { error ->
+                    optimisticSend = null
                     showPersistenceFailure(turnIndex, platforms.map { it.index }, error)
                 }
             )
@@ -1019,7 +1030,6 @@ class ChatViewModel @Inject constructor(
     private fun sendQuestion(questionText: String, attachments: List<ChatAttachmentDraft>) {
         if (_isContextBusy.value) return
         if (question.text.isBlank() && questionText.isNotBlank()) restoreQueuedQuestion(questionText)
-        val draftAtStart = question.text.toString()
         val message = MessageV2(
             chatId = chatRoomId,
             content = questionText,
@@ -1027,26 +1037,48 @@ class ChatViewModel @Inject constructor(
             platformType = null,
             createdAt = currentTimeStamp
         )
+        // The bubble and loading placeholders are synchronous. Validation and the database write
+        // continue afterwards so a slow capacity check cannot hide the sent message.
+        addMessage(message)
+        _loadingStates.update { List(enabledPlatformsInChat.size) { LoadingState.Loading } }
+        optimisticSend = OptimisticSend(questionText, attachments, message.createdAt)
+        if (question.text.toString() == questionText) question.clearText()
+        _selectedAttachments.update { emptyList() }
         contextOperationJob = viewModelScope.launch {
             _isContextBusy.value = true
             try {
+                if (shouldRefetchPlatformsForSend(
+                        appliedRevision = appliedPlatformRefreshRevision,
+                        requiredRevision = platformRefreshRevision,
+                        selectedProfileUids = enabledPlatformsInChat,
+                        loaded = _platformsInApp.value
+                    )
+                ) {
+                    val refreshed = settingRepository.fetchPlatformV2s()
+                    _platformsInApp.update { refreshed }
+                    _enabledPlatformsInApp.update { refreshed.filter { it.enabled } }
+                    appliedPlatformRefreshRevision = platformRefreshRevision
+                }
                 val platforms = enabledPlatformsInChat.mapNotNull { uid ->
                     _platformsInApp.value.firstOrNull { it.uid == uid }?.let(::resolvePlatformModel)
                 }
-                val issues = withContext(Dispatchers.IO) {
+                if (platforms.isEmpty()) {
+                    rollbackOptimisticSend()
+                    return@launch
+                }
+                val blocking = withContext(Dispatchers.IO) {
                     coroutineScope {
                         platforms.map { platform ->
-                            async {
-                                platform to chatRepository.validateDraftCapacity(platform, message)
-                            }
+                            async { platform to chatRepository.validateDraftCapacity(platform, message) }
                         }.awaitAll()
                     }
-                }
-                val blocking = issues.firstNotNullOfOrNull { (platform, issue) ->
+                }.firstNotNullOfOrNull { (platform, issue) ->
                     issue?.let { platform to it }
                 }
+                if (optimisticSend?.createdAt != message.createdAt) return@launch
                 if (blocking != null) {
                     val (platform, issue) = blocking
+                    rollbackOptimisticSend()
                     if (issue.status == CompactionStatus.NEEDS_CAPACITY) {
                         sendAfterContextSetup = true
                         _chatContextState.value = ChatContextState(platform, chatRepository.getModelContextSettings(platform))
@@ -1055,20 +1087,35 @@ class ChatViewModel @Inject constructor(
                     }
                     return@launch
                 }
-                if (question.text.toString() != draftAtStart || _selectedAttachments.value != attachments) return@launch
-                addMessage(message)
-                if (question.text.toString() == questionText) question.clearText()
-                clearSelectedFiles()
+                attachments.forEach { attachment ->
+                    attachment.preparedFilePath?.let { AttachmentPayloadCache.remove(it) }
+                }
                 completeChat()
             } catch (error: CancellationException) {
+                if (optimisticSend?.createdAt == message.createdAt) rollbackOptimisticSend()
                 throw error
             } catch (error: Exception) {
+                if (optimisticSend?.createdAt == message.createdAt) rollbackOptimisticSend()
                 _attachmentNotice.value = error.message ?: context.getString(R.string.chat_context_load_failed)
             } finally {
                 _isContextBusy.value = false
                 contextOperationJob = null
             }
         }
+    }
+
+    private fun rollbackOptimisticSend() {
+        val pending = optimisticSend ?: return
+        optimisticSend = null
+        _groupedMessages.update { current ->
+            dropOptimisticTurn(current, pending.createdAt, pending.questionText)
+        }
+        _indexStates.update { current ->
+            if (current.size > _groupedMessages.value.assistantMessages.size) current.dropLast(1) else current
+        }
+        _loadingStates.update { List(enabledPlatformsInChat.size) { LoadingState.Idle } }
+        restoreQueuedQuestion(pending.questionText)
+        _selectedAttachments.update { pending.attachments }
     }
 
     private fun rejectDraftAttachment(
@@ -1161,32 +1208,15 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private fun fetchEnabledPlatformsInApp() {
+    private fun fetchEnabledPlatformsInApp(revision: Int = platformRefreshRevision) {
         viewModelScope.launch {
             val allPlatforms = settingRepository.fetchPlatformV2s()
+            if (revision != platformRefreshRevision) return@launch
             _platformsInApp.update { allPlatforms }
             initializeChatPlatformModels(allPlatforms)
             updateLocalNetworkRequirement(allPlatforms)
             _enabledPlatformsInApp.update { allPlatforms.filter { it.enabled } }
-            warmDraftCapacity(allPlatforms)
-        }
-    }
-
-    private fun warmDraftCapacity(platforms: List<PlatformV2>) {
-        val selected = enabledPlatformsInChat.mapNotNull { uid ->
-            platforms.firstOrNull { it.uid == uid }?.let(::resolvePlatformModel)
-        }
-        if (selected.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val probe = MessageV2(chatId = chatRoomId, content = " ", platformType = null)
-            selected.forEach { platform ->
-                try {
-                    chatRepository.validateDraftCapacity(platform, probe)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                }
-            }
+            appliedPlatformRefreshRevision = revision
         }
     }
 
@@ -1246,7 +1276,13 @@ class ChatViewModel @Inject constructor(
                 }
                 .collect { (chatId, messages) ->
                     if (chatId <= 0) return@collect
-                    val groupedMessages = groupPersistedMessages(messages, enabledPlatformsInChat, chatId)
+                    val persisted = groupPersistedMessages(messages, enabledPlatformsInChat, chatId)
+                    val pending = optimisticSend
+                    val groupedMessages = if (pending == null) {
+                        persisted
+                    } else {
+                        retainOptimisticTurn(persisted, _groupedMessages.value, pending.createdAt, pending.questionText)
+                    }
                     _groupedMessages.update { groupedMessages }
                     _indexStates.update { current ->
                         List(groupedMessages.assistantMessages.size) { index -> current.getOrElse(index) { 0 } }
@@ -1314,13 +1350,21 @@ class ChatViewModel @Inject constructor(
         val runsById = runs.associateBy(AgentRun::runId)
         val activeRunIds = agentRunCoordinator.activeRuns.value.keys
         val latestAssistantRow = _groupedMessages.value.assistantMessages.lastOrNull()
+        val runStates = loadingStatesForLatestAssistant(
+            platformCount = enabledPlatformsInChat.size,
+            latestAssistantRow = latestAssistantRow,
+            runsById = runsById,
+            activeRunIds = activeRunIds
+        )
+        val pending = optimisticSend
+        val waitingForRun = pending != null &&
+            _groupedMessages.value.userMessages.lastOrNull()?.createdAt == pending.createdAt &&
+            runStates.none { it == LoadingState.Loading }
+        if (!waitingForRun && pending != null && runStates.any { it == LoadingState.Loading }) {
+            optimisticSend = null
+        }
         _loadingStates.update {
-            loadingStatesForLatestAssistant(
-                platformCount = enabledPlatformsInChat.size,
-                latestAssistantRow = latestAssistantRow,
-                runsById = runsById,
-                activeRunIds = activeRunIds
-            )
+            if (waitingForRun) List(enabledPlatformsInChat.size) { LoadingState.Loading } else runStates
         }
     }
 
@@ -1455,6 +1499,53 @@ internal fun resolvePlatformModel(
     if (chatModel.isBlank() || chatModel == platform.model) return platform
 
     return platform.copy(model = chatModel)
+}
+
+internal fun shouldRefetchPlatformsForSend(
+    appliedRevision: Int,
+    requiredRevision: Int,
+    selectedProfileUids: List<String>,
+    loaded: List<PlatformV2>
+): Boolean = appliedRevision != requiredRevision || !loadedPlatformsReadyForSend(selectedProfileUids, loaded)
+
+internal fun dropOptimisticTurn(
+    groupedMessages: ChatViewModel.GroupedMessages,
+    createdAt: Long,
+    questionText: String
+): ChatViewModel.GroupedMessages {
+    val lastUser = groupedMessages.userMessages.lastOrNull() ?: return groupedMessages
+    if (lastUser.id != 0 || lastUser.createdAt != createdAt || lastUser.content != questionText) return groupedMessages
+    return groupedMessages.copy(
+        userMessages = groupedMessages.userMessages.dropLast(1),
+        assistantMessages = groupedMessages.assistantMessages.dropLast(1)
+    )
+}
+
+internal fun retainOptimisticTurn(
+    persisted: ChatViewModel.GroupedMessages,
+    current: ChatViewModel.GroupedMessages,
+    createdAt: Long,
+    questionText: String
+): ChatViewModel.GroupedMessages {
+    val optimisticUser = current.userMessages.lastOrNull() ?: return persisted
+    if (optimisticUser.id != 0 || optimisticUser.createdAt != createdAt || optimisticUser.content != questionText) {
+        return persisted
+    }
+    val persistedLast = persisted.userMessages.lastOrNull()
+    if (persistedLast != null && persistedLast.content == questionText && persistedLast.createdAt == createdAt) {
+        return persisted
+    }
+    val prefixCount = current.userMessages.lastIndex
+    val prefixMatches = persisted.userMessages.size == prefixCount &&
+        persisted.userMessages.indices.all { index ->
+            persisted.userMessages[index].content == current.userMessages[index].content
+        }
+    if (!prefixMatches) return persisted
+    val optimisticAssistants = current.assistantMessages.lastOrNull() ?: return persisted
+    return persisted.copy(
+        userMessages = persisted.userMessages + optimisticUser,
+        assistantMessages = persisted.assistantMessages + listOf(optimisticAssistants)
+    )
 }
 
 internal fun loadedPlatformsReadyForSend(

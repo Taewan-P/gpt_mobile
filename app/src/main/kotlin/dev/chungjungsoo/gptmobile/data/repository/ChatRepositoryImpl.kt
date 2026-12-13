@@ -30,6 +30,7 @@ import dev.chungjungsoo.gptmobile.data.context.CompactionStatus
 import dev.chungjungsoo.gptmobile.data.context.CompactionStore
 import dev.chungjungsoo.gptmobile.data.context.ContextBuilder
 import dev.chungjungsoo.gptmobile.data.context.ConversationTurn
+import dev.chungjungsoo.gptmobile.data.context.ModelCapacityCache
 import dev.chungjungsoo.gptmobile.data.context.ModelCapacityResolver
 import dev.chungjungsoo.gptmobile.data.context.ModelContextSettings
 import dev.chungjungsoo.gptmobile.data.context.OpenAINativeCompactor
@@ -109,7 +110,8 @@ class ChatRepositoryImpl @Inject constructor(
     @param:DeviceSocModel private val deviceSocModel: String,
     private val compactionStore: CompactionStore,
     private val remoteContextWindowLookup: RemoteContextWindowLookup,
-    private val localModelReplacementCoordinator: LocalModelReplacementCoordinator = LocalModelReplacementCoordinator()
+    private val localModelReplacementCoordinator: LocalModelReplacementCoordinator = LocalModelReplacementCoordinator(),
+    modelCapacityCache: ModelCapacityCache = ModelCapacityCache()
 ) : ChatRepository {
     private val providerAttachmentEncoder = ProviderAttachmentEncoder(context)
     private val openAIResponsesAdapter = OpenAIResponsesAdapter(openAIAPI, providerAttachmentEncoder)
@@ -173,7 +175,8 @@ class ChatRepositoryImpl @Inject constructor(
         modelCatalogRepository,
         deviceSocModel,
         remoteContextWindowLookup,
-        localAccelerator = liteRtLmAdapter::resolvedAccelerator
+        localAccelerator = liteRtLmAdapter::resolvedAccelerator,
+        hostedCache = modelCapacityCache
     )
     private val compactionCoordinator = CompactionCoordinator(
         store = compactionStore,

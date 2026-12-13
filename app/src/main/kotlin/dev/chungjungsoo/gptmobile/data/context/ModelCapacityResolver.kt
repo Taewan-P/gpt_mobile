@@ -6,7 +6,6 @@ import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.localruntime.resolvedEngineMaxTokens
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.repository.ModelCatalogRepository
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,22 +17,22 @@ open class ModelCapacityResolver(
     private val modelCatalogRepository: ModelCatalogRepository,
     private val deviceSocModel: String,
     private val remoteLookup: RemoteContextWindowLookup = RemoteContextWindowLookup { null },
-    private val localAccelerator: suspend (PlatformV2) -> String = { it.accelerator.orEmpty() }
+    private val localAccelerator: suspend (PlatformV2) -> String = { it.accelerator.orEmpty() },
+    private val hostedCache: ModelCapacityCache = ModelCapacityCache()
 ) {
-    private val hostedCache = ConcurrentHashMap<String, ModelCapacityResolution.Known>()
-    private val resolveMutexes = ConcurrentHashMap<String, Mutex>()
+    private val resolveMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
     open suspend fun resolve(platform: PlatformV2): ModelCapacityResolution {
         if (!isLocal(platform)) {
-            hostedCache[cacheKey(platform)]?.let { return it }
+            hostedCache.get(platform)?.let { return it }
         }
         return mutexFor(platform).withLock {
             if (!isLocal(platform)) {
-                hostedCache[cacheKey(platform)]?.let { return@withLock it }
+                hostedCache.get(platform)?.let { return@withLock it }
             }
             val resolution = resolveUncached(platform)
             if (!isLocal(platform) && resolution is ModelCapacityResolution.Known) {
-                hostedCache[cacheKey(platform)] = resolution
+                hostedCache.put(platform, resolution)
             }
             resolution
         }
@@ -80,7 +79,7 @@ open class ModelCapacityResolver(
 
     suspend fun saveOverride(platform: PlatformV2, overrideTokens: Int?) {
         mutexFor(platform).withLock {
-            hostedCache.remove(cacheKey(platform))
+            hostedCache.invalidate(platform)
             saveOverrideLocked(platform, overrideTokens)
         }
     }
@@ -112,14 +111,7 @@ open class ModelCapacityResolver(
         }?.takeIf { it > 0 }
     }
 
-    private fun mutexFor(platform: PlatformV2): Mutex = resolveMutexes.getOrPut(cacheKey(platform)) { Mutex() }
-
-    private fun cacheKey(platform: PlatformV2): String = listOf(
-        platform.uid,
-        platform.compatibleType.name,
-        platform.apiUrl.trimEnd('/'),
-        platform.model
-    ).joinToString("|")
+    private fun mutexFor(platform: PlatformV2): Mutex = resolveMutexes.getOrPut(ModelCapacityCache.key(platform)) { Mutex() }
 
     private suspend fun detectLocal(platform: PlatformV2): Int? {
         val entry = modelCatalogRepository.getCachedVisibleEntries().firstOrNull { it.id == platform.model }
