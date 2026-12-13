@@ -36,6 +36,10 @@ open class ModelCapacityResolver(
     // new lookup instead of joining one that may still carry the old token.
     private class PendingLookup(val generation: Long, val result: Deferred<Int?>)
 
+    // The newest generation whose detected window was stored, per model. Guarded by the store lock.
+    // A lookup from before a profile edit can finish after the one that replaced it.
+    private val storedDetectionGeneration = ConcurrentHashMap<ModelCapacityCache.Key, Long>()
+
     /** Waits for a provider lookup to finish, up to [REMOTE_LOOKUP_LIMIT_MS]. */
     open suspend fun resolve(platform: PlatformV2): ModelCapacityResolution = resolveWithin(platform, waitMillis = null) ?: unknown(platform)
 
@@ -134,6 +138,9 @@ open class ModelCapacityResolver(
             return
         }
         storeLock(platform).withLock {
+            val key = ModelCapacityCache.Key.of(platform)
+            if ((storedDetectionGeneration[key] ?: Long.MIN_VALUE) > generation) return@withLock
+            storedDetectionGeneration[key] = generation
             val stored = store.getCapacity(platform.uid, platform.apiUrl, platform.model)
             if (stored?.detectedContextWindowTokens != detected) {
                 store.saveCapacity(

@@ -299,6 +299,34 @@ class ModelCapacityResolverTest {
     }
 
     @Test
+    fun `a lookup from before a profile edit cannot overwrite the newer answer`() = runTest {
+        var lookups = 0
+        val staleAnswer = CompletableDeferred<Int?>()
+        val cache = ModelCapacityCache { testScheduler.currentTime }
+        val resolver = ModelCapacityResolver(
+            InMemoryCompactionStore(),
+            FakeModelCatalogRepository(),
+            "SM8750",
+            RemoteContextWindowLookup {
+                lookups += 1
+                if (lookups == 1) staleAnswer.await() else 131072
+            },
+            hostedCache = cache,
+            lookupScope = backgroundScope
+        )
+        val platform = groqPlatform()
+
+        assertNull(resolver.resolveForDraft(platform))
+        cache.invalidatePlatform(platform.uid)
+        assertTrue(resolver.resolveForDraft(platform) is ModelCapacityResolution.Known)
+        // The lookup that started before the edit answers last, with a different window.
+        staleAnswer.complete(8192)
+        runCurrent()
+
+        assertEquals(131072, resolver.detectedWindow(platform))
+    }
+
+    @Test
     fun `context dialog shows the detected window next to a saved override`() = runTest {
         val store = InMemoryCompactionStore()
         val resolver = ModelCapacityResolver(
