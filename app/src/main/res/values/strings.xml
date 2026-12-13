@@ -130,6 +130,9 @@
     <string name="code">Code</string>
     <string name="retry">Retry</string>
     <string name="ask_a_question">Ask a question…</string>
+    <string name="show_more">Show more</string>
+    <string name="show_less">Show less</string>
+    <string name="large_text_editor">Large text, %1$d characters</string>
     <string name="some_platforms_disabled">Some APIs are disabled</string>
     <string name="openai_brand_text" translatable="false">Powered by OpenAI</string>
     <string name="anthropic_brand_text" translatable="false">Powered by Claude</string>

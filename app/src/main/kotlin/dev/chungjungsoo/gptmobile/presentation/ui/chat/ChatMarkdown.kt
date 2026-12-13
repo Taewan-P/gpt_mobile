@@ -79,6 +79,30 @@ fun ChatMarkdown(
     isStreaming: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    if (!fitsDirectTextField(content)) {
+        LargeMessageText(
+            text = content,
+            isStreaming = isStreaming,
+            contentIdentity = contentIdentity,
+            modifier = modifier
+        )
+    } else {
+        ShortChatMarkdown(
+            content = content,
+            contentIdentity = contentIdentity,
+            isStreaming = isStreaming,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun ShortChatMarkdown(
+    content: String,
+    contentIdentity: Any,
+    isStreaming: Boolean,
+    modifier: Modifier
+) {
     val renderedContent = rememberPresentedStreamText(
         received = content,
         isTerminal = !isStreaming,
@@ -87,7 +111,11 @@ fun ChatMarkdown(
     val isDarkTheme = isSystemInDarkTheme()
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val parsed = remember(renderedContent) { parseChatMarkdown(renderedContent) }
+    val parsed = remember(renderedContent) {
+        ChatMarkdownCache.cached(renderedContent) ?: parseChatMarkdown(renderedContent).also {
+            ChatMarkdownCache.store(renderedContent, it)
+        }
+    }
     val displayMathNonce = remember(contentIdentity) { DISPLAY_MATH_NONCE }
     val highlightsBuilder = remember(isDarkTheme) {
         Highlights.Builder().theme(SyntaxThemes.atom(isDarkTheme))
