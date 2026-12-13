@@ -7,7 +7,9 @@ data class ProviderRequestConfig(
     val token: String?,
     val anthropicBetaFeatures: Set<String> = emptySet(),
     val resumableReplies: Boolean = false,
-    val onUnconfirmedRemoteCancellation: (suspend (responseId: String) -> Unit)? = null
+    val onUnconfirmedRemoteCancellation: (suspend (responseId: String) -> Unit)? = null,
+    // Mistral Chat Completions uses a string image_url and may stream thinking as content chunks.
+    val mistralChatCompletions: Boolean = false
 )
 
 internal fun throwIfToolDefinitionsRejected(

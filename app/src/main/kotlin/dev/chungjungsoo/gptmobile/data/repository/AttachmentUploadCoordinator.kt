@@ -79,6 +79,31 @@ class AttachmentUploadCoordinator @Inject constructor(
         }
     }
 
+    fun validateMistralVisionLimits(contextTurns: List<ConversationTurn>) {
+        val attachments = contextTurns.flatMap { turn ->
+            buildList {
+                addAll(turn.userMessage.attachments)
+                turn.assistantMessage?.let { addAll(it.attachments) }
+            }
+        }
+        if (attachments.size > MISTRAL_MAX_IMAGES) {
+            throw IllegalStateException("Mistral accepts at most $MISTRAL_MAX_IMAGES images per request.")
+        }
+        val oversized = attachments.any { attachment -> attachmentBytes(attachment) > MISTRAL_MAX_IMAGE_BYTES }
+        if (oversized) {
+            throw IllegalStateException("Mistral accepts images up to 10 MB.")
+        }
+    }
+
+    private fun attachmentBytes(attachment: ChatAttachment): Long {
+        val file = File(resolveUploadFilePath(attachment))
+        return when {
+            file.exists() -> file.length()
+            attachment.sizeBytes > 0L -> attachment.sizeBytes
+            else -> 0L
+        }
+    }
+
     private suspend fun ensureOpenAIRef(
         attachment: ChatAttachment,
         platformUid: String,
@@ -184,5 +209,7 @@ class AttachmentUploadCoordinator @Inject constructor(
 
     companion object {
         const val MAX_SAFE_INLINE_BYTES = 12L * 1024 * 1024
+        const val MISTRAL_MAX_IMAGES = 8
+        const val MISTRAL_MAX_IMAGE_BYTES = 10L * 1000 * 1000
     }
 }

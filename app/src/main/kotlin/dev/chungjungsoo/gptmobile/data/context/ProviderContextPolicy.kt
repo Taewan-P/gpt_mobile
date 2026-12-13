@@ -18,7 +18,8 @@ data class ProviderContextPolicy(
                 platform.compatibleType == ClientType.OLLAMA ||
                 platform.compatibleType == ClientType.OPENROUTER ||
                 platform.compatibleType == ClientType.CUSTOM ||
-                platform.compatibleType == ClientType.OPENAI ->
+                platform.compatibleType == ClientType.OPENAI ||
+                platform.compatibleType == ClientType.MISTRAL ->
                 ProviderContextPolicy(maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES)
 
             else -> ProviderContextPolicy()

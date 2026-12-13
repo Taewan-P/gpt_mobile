@@ -15,6 +15,7 @@ import dev.chungjungsoo.gptmobile.data.agent.ToolResultContent
 import dev.chungjungsoo.gptmobile.data.agent.provider.AnthropicMessagesAdapter
 import dev.chungjungsoo.gptmobile.data.agent.provider.GeminiAdapter
 import dev.chungjungsoo.gptmobile.data.agent.provider.LiteRtLmAdapter
+import dev.chungjungsoo.gptmobile.data.agent.provider.MistralAdapter
 import dev.chungjungsoo.gptmobile.data.agent.provider.OpenAICompatibleAdapter
 import dev.chungjungsoo.gptmobile.data.agent.provider.OpenAIResponsesAdapter
 import dev.chungjungsoo.gptmobile.data.agent.provider.ProviderAttachmentEncoder
@@ -62,6 +63,7 @@ import dev.chungjungsoo.gptmobile.data.database.entity.ToolEvent
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveContent
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveRunId
 import dev.chungjungsoo.gptmobile.data.dto.ApiState
+import dev.chungjungsoo.gptmobile.data.localmodel.LocalModelReplacementCoordinator
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntime
 import dev.chungjungsoo.gptmobile.data.model.ApiType
 import dev.chungjungsoo.gptmobile.data.model.ClientType
@@ -106,11 +108,13 @@ class ChatRepositoryImpl @Inject constructor(
     private val modelCatalogRepository: ModelCatalogRepository,
     @param:DeviceSocModel private val deviceSocModel: String,
     private val compactionStore: CompactionStore,
-    private val remoteContextWindowLookup: RemoteContextWindowLookup
+    private val remoteContextWindowLookup: RemoteContextWindowLookup,
+    private val localModelReplacementCoordinator: LocalModelReplacementCoordinator = LocalModelReplacementCoordinator()
 ) : ChatRepository {
     private val providerAttachmentEncoder = ProviderAttachmentEncoder(context)
     private val openAIResponsesAdapter = OpenAIResponsesAdapter(openAIAPI, providerAttachmentEncoder)
     private val openAICompatibleAdapter = OpenAICompatibleAdapter(openAIAPI, groqAPI, providerAttachmentEncoder)
+    private val mistralAdapter = MistralAdapter(openAIAPI, providerAttachmentEncoder)
     private val anthropicMessagesAdapter = AnthropicMessagesAdapter(anthropicAPI, providerAttachmentEncoder)
     private val geminiAdapter = GeminiAdapter(googleAPI, providerAttachmentEncoder)
     private val liteRtLmAdapter = LiteRtLmAdapter(
@@ -150,6 +154,15 @@ class ChatRepositoryImpl @Inject constructor(
         ),
         modelCatalogRepository = modelCatalogRepository,
         deviceSocModel = deviceSocModel,
+        npuUnavailableGpuNotice = contextString(
+            R.string.local_platform_npu_unavailable_gpu,
+            LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU
+        ),
+        requestModelReplacement = localModelReplacementCoordinator::request,
+        modelReplacementRequiredError = contextString(
+            R.string.local_platform_model_replacement_required,
+            LiteRtLmAdapter.DEFAULT_MODEL_REPLACEMENT_REQUIRED
+        ),
         loadImageBytes = { attachment ->
             val filePath = attachment.preparedFilePath.ifBlank { attachment.localFilePath }
             FileUtils.readImageBytesForLocalInference(context, filePath)
@@ -159,7 +172,8 @@ class ChatRepositoryImpl @Inject constructor(
         compactionStore,
         modelCatalogRepository,
         deviceSocModel,
-        remoteContextWindowLookup
+        remoteContextWindowLookup,
+        localAccelerator = liteRtLmAdapter::resolvedAccelerator
     )
     private val compactionCoordinator = CompactionCoordinator(
         store = compactionStore,
@@ -486,6 +500,9 @@ class ChatRepositoryImpl @Inject constructor(
         contextTurns: List<ConversationTurn>,
         platform: PlatformV2
     ) {
+        if (platform.compatibleType == ClientType.MISTRAL) {
+            attachmentUploadCoordinator.validateMistralVisionLimits(contextTurns)
+        }
         val maxInlineBytes = ProviderContextPolicy.forPlatform(platform).maxInlineAttachmentBytes ?: return
         attachmentUploadCoordinator.validateInlineAttachmentBudget(contextTurns, maxInlineBytes)
     }
@@ -823,6 +840,8 @@ class ChatRepositoryImpl @Inject constructor(
 
             ClientType.GROQ, ClientType.OLLAMA, ClientType.OPENROUTER, ClientType.CUSTOM ->
                 openAICompatibleAdapter.openSession(preparedTurns, platform)
+
+            ClientType.MISTRAL -> mistralAdapter.openSession(preparedTurns, platform)
 
             ClientType.ANTHROPIC -> anthropicMessagesAdapter.openSession(preparedTurns, platform, prepared)
 

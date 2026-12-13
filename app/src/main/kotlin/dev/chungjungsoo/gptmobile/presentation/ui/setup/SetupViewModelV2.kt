@@ -9,12 +9,15 @@ import dev.chungjungsoo.gptmobile.data.catalog.CatalogEntry
 import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.huggingface.HuggingFaceTokenStore
 import dev.chungjungsoo.gptmobile.data.localmodel.GatedDownloadCoordinator
+import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntime
 import dev.chungjungsoo.gptmobile.data.localruntime.localSamplingDefaults
 import dev.chungjungsoo.gptmobile.data.model.ClientType
 import dev.chungjungsoo.gptmobile.data.repository.LocalModelRepository
 import dev.chungjungsoo.gptmobile.data.repository.ModelCatalogRepository
 import dev.chungjungsoo.gptmobile.data.repository.SettingRepository
 import dev.chungjungsoo.gptmobile.di.DeviceSocModel
+import dev.chungjungsoo.gptmobile.presentation.common.isPlatformApiKeyValid
+import dev.chungjungsoo.gptmobile.presentation.common.isPlatformApiUrlValid
 import dev.chungjungsoo.gptmobile.presentation.ui.localmodel.HuggingFaceAuthClient
 import dev.chungjungsoo.gptmobile.presentation.ui.localmodel.LocalDownloadGuards
 import dev.chungjungsoo.gptmobile.presentation.ui.localmodel.LocalModelDownloadActions
@@ -53,6 +56,7 @@ class SetupViewModelV2 @Inject constructor(
     huggingFaceTokenStore: HuggingFaceTokenStore,
     downloadGuards: LocalDownloadGuards,
     huggingFaceAuthClient: HuggingFaceAuthClient,
+    private val localRuntime: LocalRuntime,
     @param:DeviceSocModel private val deviceSocModel: String
 ) : ViewModel() {
 
@@ -63,7 +67,8 @@ class SetupViewModelV2 @Inject constructor(
         downloadGuards = downloadGuards,
         huggingFaceAuthClient = huggingFaceAuthClient,
         scope = viewModelScope,
-        deviceSocModel = deviceSocModel
+        deviceSocModel = deviceSocModel,
+        isNpuAvailable = { localRuntime.isNpuAvailable() }
     )
 
     private val _platforms = MutableStateFlow<List<PlatformV2>>(emptyList())
@@ -113,9 +118,9 @@ class SetupViewModelV2 @Inject constructor(
         _selectedClientType,
         _platformName,
         _apiUrl,
-        _model
-    ) { step, clientType, name, url, modelName ->
-        canProceedFromStep(step, clientType, name, url, modelName)
+        combine(_apiKey, _model) { apiKey, model -> apiKey to model }
+    ) { step, clientType, name, url, keyAndModel ->
+        canProceedFromStep(step, clientType, name, url, keyAndModel.first, keyAndModel.second)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val isWaitingForDownload: StateFlow<Boolean> = combine(
@@ -237,6 +242,14 @@ class SetupViewModelV2 @Inject constructor(
     fun savePlatform(onSuccess: (() -> Unit)? = null) {
         if (_saveStatus.value is SaveStatus.Saving) return
         val clientType = _selectedClientType.value ?: return
+        if (
+            _platformName.value.isBlank() ||
+            _model.value.isBlank() ||
+            !isPlatformApiUrlValid(clientType, _apiUrl.value) ||
+            !isPlatformApiKeyValid(clientType, _apiKey.value)
+        ) {
+            return
+        }
         _saveStatus.value = SaveStatus.Saving
 
         viewModelScope.launch {
@@ -295,6 +308,7 @@ class SetupViewModelV2 @Inject constructor(
         clientType = _selectedClientType.value,
         platformName = _platformName.value,
         apiUrl = _apiUrl.value,
+        apiKey = _apiKey.value,
         modelName = _model.value
     )
 
@@ -322,14 +336,15 @@ class SetupViewModelV2 @Inject constructor(
         clientType: ClientType?,
         platformName: String,
         apiUrl: String,
+        apiKey: String,
         modelName: String
     ): Boolean = when (step) {
         WIZARD_STEP_BASICS -> {
             val hasName = platformName.isNotBlank()
-            if (clientType == ClientType.LITERT_LM) hasName else hasName && apiUrl.isNotBlank()
+            if (clientType == ClientType.LITERT_LM) hasName else hasName && isPlatformApiUrlValid(clientType, apiUrl)
         }
 
-        WIZARD_STEP_API_KEY -> true
+        WIZARD_STEP_API_KEY -> isPlatformApiKeyValid(clientType, apiKey)
 
         WIZARD_STEP_MODEL -> modelName.isNotBlank()
 
@@ -355,7 +370,7 @@ class SetupViewModelV2 @Inject constructor(
 
     private fun catalogDefaultsFor(modelId: String) = _catalogEntries.value
         .firstOrNull { it.id == modelId }
-        ?.let { localSamplingDefaults(it, deviceSocModel) }
+        ?.let { localSamplingDefaults(it, deviceSocModel, localRuntime.isNpuAvailable()) }
 
     private fun getDefaultPlatformName(clientType: ClientType): String = ModelConstants.defaultPlatformName(clientType)
 

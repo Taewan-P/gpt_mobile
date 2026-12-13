@@ -26,7 +26,13 @@ class ProviderContextPolicyTest {
 
     @Test
     fun `chat completions providers keep the inline attachment cap`() {
-        listOf(ClientType.GROQ, ClientType.OLLAMA, ClientType.OPENROUTER, ClientType.CUSTOM).forEach { clientType ->
+        listOf(
+            ClientType.GROQ,
+            ClientType.OLLAMA,
+            ClientType.OPENROUTER,
+            ClientType.CUSTOM,
+            ClientType.MISTRAL
+        ).forEach { clientType ->
             assertEquals(
                 clientType.name,
                 AttachmentUploadCoordinator.MAX_SAFE_INLINE_BYTES,
