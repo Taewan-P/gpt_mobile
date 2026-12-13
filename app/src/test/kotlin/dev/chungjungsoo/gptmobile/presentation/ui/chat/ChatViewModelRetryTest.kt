@@ -2,6 +2,7 @@ package dev.chungjungsoo.gptmobile.presentation.ui.chat
 
 import dev.chungjungsoo.gptmobile.data.agent.AgentRunTerminalUpdate
 import dev.chungjungsoo.gptmobile.data.agent.toTerminalUpdate
+import dev.chungjungsoo.gptmobile.data.context.CompactionStatus
 import dev.chungjungsoo.gptmobile.data.database.entity.ACTIVE_REVISION_LATEST
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRun
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentRunStatus
@@ -78,6 +79,48 @@ class ChatViewModelRetryTest {
                 loaded = listOf(loaded)
             )
         )
+    }
+
+    @Test
+    fun `every blocking send failure explains itself and restores the composer`() {
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(MessageV2(content = "hello", createdAt = 10, platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "profile")))
+        )
+        val photo = ChatAttachmentDraft(sourceFilePath = "/tmp/photo.png", status = ChatAttachmentDraft.Status.Ready)
+        listOf(
+            Triple(CompactionStatus.NEEDS_CAPACITY, null as String?, true),
+            Triple(CompactionStatus.INPUT_TOO_LARGE, "The current message cannot fit in this model's context window. Original draft was kept.", false),
+            Triple(CompactionStatus.FAILED, "Could not check this model's context window.", false),
+            Triple(null, null, false),
+            Triple(null, "Keystore decrypt failed", false),
+            Triple(null, "database is locked", false)
+        ).forEach { (status, message, opensDialog) ->
+            val presentation = sendFailurePresentation(status, message)
+            val rolledBack = rollBackSendScreen(
+                groupedMessages = grouped,
+                questionText = "hello",
+                attachments = listOf(photo),
+                createdAt = 10,
+                notice = presentation.notice,
+                opensContextDialog = presentation.opensContextDialog
+            )
+            assertEquals(opensDialog, rolledBack.opensContextDialog)
+            assertEquals(opensDialog, presentation.opensContextDialog)
+            assertEquals(
+                when {
+                    !message.isNullOrBlank() -> message
+                    status == CompactionStatus.NEEDS_CAPACITY -> "Enter this model's context window before continuing."
+                    status == CompactionStatus.INPUT_TOO_LARGE -> "This message is too large for the model's context window."
+                    else -> "Failed to save this turn."
+                },
+                rolledBack.notice
+            )
+            assertTrue(rolledBack.groupedMessages.userMessages.isEmpty())
+            assertTrue(rolledBack.groupedMessages.assistantMessages.isEmpty())
+            assertEquals("hello", rolledBack.questionText)
+            assertEquals(listOf(photo), rolledBack.attachments)
+        }
     }
 
     @Test
