@@ -44,7 +44,20 @@ jobs:
           sdkmanager "$latest_stable_version"
           echo "$ANDROID_SDK_ROOT/build-tools/$latest_version_number" >> "$GITHUB_PATH"
 
+      - name: Set up Python for native libraries
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Prepare NPU libraries
+        run: |
+          sdkmanager "ndk;28.1.13356709" "platforms;android-35"
+          python3 scripts/prepare_npu_runtime.py
+
       - name: Build Unsigned Release APK and App Bundle
+        env:
+          JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+          LD_LIBRARY_PATH: ""
         run: ./gradlew assembleRelease bundleRelease --no-daemon
 
       - name: Upload unsigned release artifacts

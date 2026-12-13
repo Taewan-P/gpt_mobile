@@ -14,6 +14,24 @@ import org.junit.Test
 
 class LocalEngineHolderTest {
     @Test
+    fun `failed load releases the delegate engine`() = runTest {
+        val fake = FakeLocalRuntime().apply {
+            failLoadEngineIf = { IllegalStateException("boom") }
+        }
+        val holder = LocalEngineHolder(fake)
+        val spec = LocalEngineSpec("/models/a.litertlm", LocalAccelerators.GPU, 1024)
+
+        try {
+            holder.loadEngine(spec)
+            error("Expected load to fail")
+        } catch (_: IllegalStateException) {
+            assertEquals(1, fake.unloadEngineCalls)
+            assertEquals(1, fake.closeConversationCalls)
+            assertFalse(holder.isEngineLoaded(spec))
+        }
+    }
+
+    @Test
     fun `reuses engine for the same spec and reloads for a different spec`() = runTest {
         val fake = FakeLocalRuntime()
         val holder = LocalEngineHolder(fake)
@@ -94,7 +112,7 @@ class LocalEngineHolderTest {
         holder.loadEngine(cpu)
 
         assertEquals(listOf(cpu, gpu, cpu), fake.loadEngineCalls)
-        assertEquals(1, fake.unloadEngineCalls)
+        assertEquals(2, fake.unloadEngineCalls)
         assertTrue(holder.isEngineLoaded(cpu))
         assertFalse(holder.isEngineLoaded(gpu))
     }

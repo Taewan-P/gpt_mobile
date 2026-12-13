@@ -37,11 +37,28 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Set up Python for native libraries
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Prepare NPU libraries
+        run: |
+          sdkmanager "ndk;28.1.13356709" "platforms;android-35"
+          python3 scripts/prepare_npu_runtime.py
+
       - name: Build debug APK
         env:
           # Oracle JDK 17 NPEs in cgroup detection on ubuntu-latest (26.04),
           # which crashes AGP while creating the debug keystore.
           JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+          # setup-python exports LD_LIBRARY_PATH, which breaks later Java tooling.
+          LD_LIBRARY_PATH: ""
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
