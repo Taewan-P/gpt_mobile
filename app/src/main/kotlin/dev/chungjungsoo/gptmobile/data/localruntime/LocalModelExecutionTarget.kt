@@ -16,9 +16,13 @@ fun localModelExecutionTargets(
     deviceSocModel: String,
     isNpuAvailable: Boolean
 ): List<LocalModelExecutionTarget> {
-    val order = when (preference?.lowercase()) {
-        "auto" -> listOf(LocalAccelerators.NPU, LocalAccelerators.GPU, LocalAccelerators.CPU)
-        LocalAccelerators.NPU -> listOf(LocalAccelerators.NPU)
+    val order = when (LocalAccelerators.normalize(preference)) {
+        LocalAccelerators.AUTO -> listOf(LocalAccelerators.NPU, LocalAccelerators.GPU, LocalAccelerators.CPU)
+        LocalAccelerators.NPU -> if (LocalAccelerators.usesNpuUpgradeFallback(preference, deviceSocModel)) {
+            listOf(LocalAccelerators.GPU, LocalAccelerators.CPU)
+        } else {
+            listOf(LocalAccelerators.NPU)
+        }
         LocalAccelerators.GPU -> listOf(LocalAccelerators.GPU, LocalAccelerators.CPU)
         else -> listOf(LocalAccelerators.CPU)
     }

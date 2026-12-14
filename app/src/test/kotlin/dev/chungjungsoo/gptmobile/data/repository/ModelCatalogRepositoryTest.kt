@@ -1,11 +1,48 @@
 package dev.chungjungsoo.gptmobile.data.repository
 
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelCatalogRepositoryTest {
+    @Test
+    fun upgradeOffline_ignoresStaleCatalogWithRemovedVendorVariants() = runBlocking {
+        val snapshot = sequenceOf("src/main/assets/model_catalog.json", "app/src/main/assets/model_catalog.json")
+            .map(::File)
+            .first { it.isFile }
+            .readText()
+        val stale = """
+            {
+              "schemaVersion": 1,
+              "catalogVersion": 1,
+              "models": [
+                {
+                  "id": "gemma-4-e2b-it",
+                  "displayName": "Gemma 4",
+                  "socToModelFiles": {
+                    "SM8750": { "modelFile": "qualcomm.litertlm" },
+                    "MT6991": { "modelFile": "mediatek.litertlm" }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val repository = ModelCatalogRepositoryImpl(
+            fetchRemoteJson = { error("offline") },
+            readCacheJson = { stale },
+            writeCacheJson = { error("offline") },
+            readBundledJson = { snapshot },
+            appVersionName = "0.9.1"
+        )
+
+        val offlineEntries = repository.getCachedVisibleEntries()
+        assertEquals(offlineEntries, repository.getVisibleEntries())
+        val variants = offlineEntries.single { it.id == "gemma-4-e2b-it" }.socToModelFiles
+        assertEquals(setOf("Tensor G5", "Tensor G6"), variants.keys)
+    }
+
     @Test
     fun newerBundledCatalog_isNotReplacedByOlderHostedCatalog() = runBlocking {
         val old = remoteCatalog("old-model", "0.1.0")

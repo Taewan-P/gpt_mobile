@@ -19,6 +19,6 @@ Model: `litert-community/gemma-4-E2B-it-litert-lm`, revision `b3ca0d2f076785a8f4
 
 ## Limits
 
-Qualcomm and MediaTek dispatch libraries are built and packaged but have not been tested on corresponding physical devices. Their driver/model compatibility is not established by the Tensor result. Download replacement validates expected size; model-catalog digests are not currently part of the application download schema. Migration separately verifies source and destination SHA-256 equality.
+The shared GitHub/F-Droid build now ships only the Tensor dispatch. The historical Tensor result does not establish compatibility on other devices. Download replacement validates expected size; model-catalog digests are not currently part of the application download schema. Migration separately verifies source and destination SHA-256 equality.
 
 Local validation after the storage cleanup review: 762 unit tests passed; Android lint, ktlint for changed storage files, debug APK, and instrumented APK builds passed. The optional NPU feature is present in the built manifest with target SDK 37. The review's stale-internal/legacy cleanup edge case is covered by a regression test and fixed by cleaning both previous locations only after committing the replacement record.

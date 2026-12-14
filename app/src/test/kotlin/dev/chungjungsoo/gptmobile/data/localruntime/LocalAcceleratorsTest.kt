@@ -231,24 +231,26 @@ class LocalAcceleratorsTest {
     }
 
     @Test
-    fun `hosted Gemma3-1B reports device unsupported on Tensor G4 and enabled on SM8750`() {
+    fun `hosted Gemma3-1B enables NPU only for its supported Tensor variant`() {
         val gemma3 = hostedEntry("gemma3-1b-it")
 
-        val tensorG4 = LocalAccelerators.choices(
-            supported = gemma3.supportedAccelerators,
-            socToModelFiles = gemma3.socToModelFiles,
-            deviceSocModel = "Tensor G4"
-        ).single { it.accelerator == LocalAccelerators.NPU }
-        assertFalse(tensorG4.enabled)
-        assertEquals(AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED, tensorG4.unavailableReason)
+        for (soc in listOf("Tensor G4", "SM8750", "MT6991")) {
+            val npu = LocalAccelerators.choices(
+                supported = gemma3.supportedAccelerators,
+                socToModelFiles = gemma3.socToModelFiles,
+                deviceSocModel = soc
+            ).single { it.accelerator == LocalAccelerators.NPU }
+            assertFalse(npu.enabled)
+            assertEquals(AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED, npu.unavailableReason)
+        }
 
-        val sm8750 = LocalAccelerators.choices(
+        val npu = LocalAccelerators.choices(
             supported = gemma3.supportedAccelerators,
             socToModelFiles = gemma3.socToModelFiles,
-            deviceSocModel = "SM8750"
+            deviceSocModel = "Tensor G5"
         ).single { it.accelerator == LocalAccelerators.NPU }
-        assertTrue(sm8750.enabled)
-        assertEquals(null, sm8750.unavailableReason)
+        assertTrue(npu.enabled)
+        assertEquals(null, npu.unavailableReason)
     }
 
     @Test

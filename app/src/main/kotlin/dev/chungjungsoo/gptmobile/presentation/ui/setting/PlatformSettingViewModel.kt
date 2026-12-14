@@ -394,14 +394,21 @@ class PlatformSettingViewModel @Inject constructor(
 
     private fun catalogEntryFor(platform: PlatformV2): CatalogEntry? = _catalogEntries.value.firstOrNull { it.id == platform.model }
 
+    fun effectiveAcceleratorPreference(accelerator: String?): String =
+        if (LocalAccelerators.usesNpuUpgradeFallback(accelerator, deviceSocModel)) {
+            LocalAccelerators.AUTO
+        } else {
+            LocalAccelerators.normalize(accelerator)
+        }
+
     private fun resolvedAccelerator(platform: PlatformV2): String {
-        val entry = catalogEntryFor(platform) ?: return LocalAccelerators.normalize(platform.accelerator)
+        val entry = catalogEntryFor(platform) ?: return effectiveAcceleratorPreference(platform.accelerator)
         return localModelExecutionTargets(
             entry,
             platform.accelerator,
             deviceSocModel,
             localRuntime.isNpuAvailable()
-        ).firstOrNull()?.accelerator ?: LocalAccelerators.normalize(platform.accelerator)
+        ).firstOrNull()?.accelerator ?: effectiveAcceleratorPreference(platform.accelerator)
     }
 
     private suspend fun requestReplacementIfNeeded(platform: PlatformV2) {

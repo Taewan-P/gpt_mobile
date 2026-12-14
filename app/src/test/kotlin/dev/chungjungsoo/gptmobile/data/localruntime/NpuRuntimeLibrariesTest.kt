@@ -22,106 +22,106 @@ class NpuRuntimeLibrariesTest {
     }
 
     @Test
-    fun `isAvailable is false until matching ELF files exist`() {
+    fun `Qualcomm stays unsupported even with stale runtime libraries`() {
         val native = tmp.newFolder("lib")
+        listOf(
+            "libnpu_dispatch_qualcomm.so",
+            "libQnnHtp.so",
+            "libQnnSystem.so",
+            "libQnnHtpPrepare.so",
+            "libQnnHtpV75Skel.so",
+            "libQnnHtpV75Stub.so"
+        ).forEach { writeElf(File(native, it)) }
         val helper = NpuRuntimeLibraries(native, tmp.newFolder("dispatch"))
-        assertFalse(helper.isAvailable("SM8650"))
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_QUALCOMM))
-        writeElf(File(native, "libQnnHtp.so"))
-        writeElf(File(native, "libQnnSystem.so"))
-        writeElf(File(native, "libQnnHtpPrepare.so"))
-        writeElf(File(native, "libQnnHtpV75Skel.so"))
-        assertFalse(helper.isAvailable("SM8650"))
-        writeElf(File(native, "libQnnHtpV75Stub.so"))
-        assertTrue(helper.isAvailable("sm8650"))
-    }
-
-    @Test
-    fun `prepare exposes only Qualcomm dispatch for SM8650`() {
-        val native = tmp.newFolder("lib")
-        val dispatch = tmp.newFolder("unused")
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_QUALCOMM))
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_GOOGLE_TENSOR))
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_MEDIATEK))
-        writeElf(File(native, "libQnnHtp.so"))
-        writeElf(File(native, "libQnnSystem.so"))
-        writeElf(File(native, "libQnnHtpPrepare.so"))
-        writeElf(File(native, "libQnnHtpV73Skel.so"))
-        writeElf(File(native, "libQnnHtpV73Stub.so"))
-        writeElf(File(native, "libQnnHtpV75Skel.so"))
-        writeElf(File(native, "libQnnHtpV75Stub.so"))
-        writeElf(File(native, "libQnnHtpV79Skel.so"))
-        writeElf(File(native, "libQnnHtpV79Stub.so"))
-        val helper = NpuRuntimeLibraries(native, dispatch)
-        val dir = File(helper.prepare("SM8650"))
-        assertEquals(
-            setOf(
-                NpuRuntimeLibraries.LOADER_QUALCOMM,
-                "libQnnHtp.so",
-                "libQnnSystem.so",
-                "libQnnHtpPrepare.so",
-                "libQnnHtpV75Skel.so",
-                "libQnnHtpV75Stub.so"
-            ),
-            dir.list()?.toSet()
-        )
-        assertEquals(
-            listOf(NpuRuntimeLibraries.LOADER_QUALCOMM),
-            dir.list()?.filter { it.startsWith("libLiteRtDispatch") }
-        )
-        val link = File(dir, NpuRuntimeLibraries.LOADER_QUALCOMM)
-        assertTrue(Files.isSymbolicLink(link.toPath()))
-        assertEquals(
-            File(native, NpuRuntimeLibraries.PACKAGED_QUALCOMM).toPath(),
-            Files.readSymbolicLink(link.toPath())
-        )
-        assertFalse(File(dir, "libQnnHtpV73Skel.so").exists())
-        assertFalse(File(dir, "libQnnHtpV79Skel.so").exists())
-        assertFalse(File(dir, NpuRuntimeLibraries.LOADER_GOOGLE_TENSOR).exists())
-    }
-
-    @Test
-    fun `prepare maps catalog SoCs to exact HTP versions`() {
-        val native = tmp.newFolder("lib")
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_QUALCOMM))
-        writeElf(File(native, "libQnnHtp.so"))
-        writeElf(File(native, "libQnnSystem.so"))
-        writeElf(File(native, "libQnnHtpPrepare.so"))
-        listOf("73", "75", "79", "81").forEach { version ->
-            writeElf(File(native, "libQnnHtpV" + version + "Skel.so"))
-            writeElf(File(native, "libQnnHtpV" + version + "Stub.so"))
-        }
-        val helper = NpuRuntimeLibraries(native, tmp.newFolder("dispatch"))
-        assertTrue(File(helper.prepare("SM8550"), "libQnnHtpV73Skel.so").exists())
-        assertTrue(File(helper.prepare("SM8750"), "libQnnHtpV79Skel.so").exists())
-        assertTrue(File(helper.prepare("SM8850"), "libQnnHtpV81Skel.so").exists())
-        assertFalse(File(helper.prepare("SM8850"), "libQnnHtpV79Skel.so").exists())
+        listOf("SM8550", "SM8650", "SM8750", "SM8850").forEach { assertFalse(helper.isAvailable(it)) }
     }
 
     @Test
     fun `prepare exposes only Google Tensor dispatch`() {
         val native = tmp.newFolder("lib")
         writeElf(File(native, NpuRuntimeLibraries.PACKAGED_GOOGLE_TENSOR))
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_QUALCOMM))
+        writeElf(File(native, "libnpu_dispatch_mediatek.so"))
         val helper = NpuRuntimeLibraries(native, tmp.newFolder("dispatch"))
         val dir = File(helper.prepare("Tensor G5"))
         assertEquals(setOf(NpuRuntimeLibraries.LOADER_GOOGLE_TENSOR), dir.list()?.toSet())
         assertTrue(helper.isAvailable("tensor_g5"))
+        assertTrue(helper.isAvailable("Tensor G6"))
+        val link = File(dir, NpuRuntimeLibraries.LOADER_GOOGLE_TENSOR).toPath()
+        assertEquals(File(native, NpuRuntimeLibraries.PACKAGED_GOOGLE_TENSOR).toPath(), Files.readSymbolicLink(link))
     }
 
     @Test
-    fun `prepare exposes MediaTek dispatch when parent library is present`() {
+    fun `MediaTek stays unsupported even with a stale dispatch library`() {
         val native = tmp.newFolder("lib")
-        writeElf(File(native, NpuRuntimeLibraries.PACKAGED_MEDIATEK))
+        writeElf(File(native, "libnpu_dispatch_mediatek.so"))
         val helper = NpuRuntimeLibraries(native, tmp.newFolder("dispatch"))
-        assertTrue(helper.isAvailable("MT6991"))
-        val dir = File(helper.prepare("MT6989"))
-        assertEquals(setOf(NpuRuntimeLibraries.LOADER_MEDIATEK), dir.list()?.toSet())
+        listOf("MT6989", "MT6991", "MT6993").forEach { assertFalse(helper.isAvailable(it)) }
     }
 
     @Test(expected = IllegalStateException::class)
-    fun `prepare fails when MediaTek library is missing`() {
-        helper().prepare("MT6993")
+    fun `prepare fails when Tensor library is missing`() {
+        helper().prepare("Tensor G6")
+    }
+
+    @Test
+    fun `retired dispatch cleanup preserves unknown files and never follows links`() {
+        val root = tmp.newFolder("npu-dispatch")
+        val native = tmp.newFolder("lib")
+        val outside = tmp.newFolder("models")
+        val model = File(outside, "saved.litertlm").apply { writeText("model") }
+        val externalDispatch = File(outside, "libLiteRtDispatch_Qualcomm.so").apply { writeText("keep") }
+        val qualcomm = File(root, "sm8750").apply { mkdir() }
+        val mediatek = File(root, "mt6991").apply { mkdir() }
+        val symlinkDirectory = File(root, "sm8650").toPath()
+        Files.createSymbolicLink(symlinkDirectory, outside.toPath())
+        Files.createSymbolicLink(File(qualcomm, "libLiteRtDispatch_Qualcomm.so").toPath(), model.toPath())
+        File(qualcomm, "libQnnHtpV79Skel.so").writeText("obsolete")
+        File(mediatek, "libLiteRtDispatch_MediaTek.so").writeText("obsolete")
+        val unknownFile = File(mediatek, "some-data").apply { writeText("keep") }
+        val unknownDir = File(root, "future").apply { mkdir() }
+
+        NpuRuntimeLibraries(native, root).removeObsoleteDispatch("SM8750")
+
+        assertFalse(qualcomm.exists())
+        assertEquals(setOf("some-data"), mediatek.list()?.toSet())
+        assertTrue(Files.isSymbolicLink(symlinkDirectory))
+        assertTrue(unknownDir.isDirectory)
+        assertEquals("model", model.readText())
+        assertEquals("keep", externalDispatch.readText())
+        assertEquals("keep", unknownFile.readText())
+    }
+
+    @Test
+    fun `obsolete dispatch root is removed when empty and cleanup is idempotent`() {
+        val native = tmp.newFolder("lib")
+        val root = tmp.newFolder("npu-dispatch")
+        val vendor = File(root, "mt6993").apply { mkdir() }
+        File(vendor, "libLiteRtDispatch_MediaTek.so").writeText("obsolete")
+        val helper = NpuRuntimeLibraries(native, root)
+
+        repeat(2) { helper.removeObsoleteDispatch("MT6993") }
+
+        assertFalse(root.exists())
+    }
+
+    @Test
+    fun `retired dispatch cleanup skips Tensor devices and symlinked roots`() {
+        val native = tmp.newFolder("lib")
+        val outside = tmp.newFolder("outside")
+        val root = tmp.newFolder("npu-dispatch")
+        val vendor = File(root, "mt6993").apply { mkdir() }
+        val artifact = File(vendor, "libLiteRtDispatch_MediaTek.so").apply { writeText("keep") }
+        val externalVendor = File(outside, "mt6993").apply { mkdir() }
+        val externalArtifact = File(externalVendor, "libLiteRtDispatch_MediaTek.so").apply { writeText("keep") }
+        val symlink = File(tmp.root, "symlink")
+        Files.createSymbolicLink(symlink.toPath(), outside.toPath())
+
+        NpuRuntimeLibraries(native, root).removeObsoleteDispatch("Tensor G6")
+        NpuRuntimeLibraries(native, symlink).removeObsoleteDispatch("MT6993")
+
+        assertEquals("keep", artifact.readText())
+        assertEquals("keep", externalArtifact.readText())
+        assertTrue(Files.isSymbolicLink(symlink.toPath()))
     }
 
     private fun helper(): NpuRuntimeLibraries = NpuRuntimeLibraries(tmp.newFolder("lib"), tmp.newFolder("dispatch"))
