@@ -48,17 +48,21 @@ jobs:
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '17.0.21+100000002'
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        env:
+          LD_LIBRARY_PATH: ""
         with:
           packages: platform-tools
 
       - name: Install build SDK and NDK
+        env:
+          LD_LIBRARY_PATH: ""
         run: |
           sdkmanager "platforms;android-35" "platforms;android-37.0" \
             "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK"
@@ -69,23 +73,32 @@ jobs:
 
       - name: Run F-Droid source scan, rebuild and scan the APK
         if: matrix.kind == 'fdroid'
+        env:
+          LD_LIBRARY_PATH: ""
         run: bash scripts/ci/fdroid-build.sh "$RUNNER_TEMP/fdroid-unsigned.apk"
 
       - name: Build the standard unsigned release APK
         if: matrix.kind == 'upstream'
+        env:
+          LD_LIBRARY_PATH: ""
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK"
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK"
+          export NPU_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/gptmobile-native.XXXXXX")"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           python3 scripts/ci/fdroid-audit.py source .
-          python3 scripts/prepare_npu_runtime.py
-          ./gradlew :app:assembleRelease --no-daemon --no-build-cache --console plain
+          python3 scripts/prepare_npu_runtime.py --fetch-only
+          python3 scripts/prepare_npu_runtime.py --offline
+          git diff --exit-code -- third_party/npu/native-sha256.json
+          ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/upstream-unsigned.apk"
 
       - name: Audit the APK's native payload and licenses
         env:
           APK_KIND: ${{ matrix.kind }}
-        run: python3 scripts/ci/fdroid-audit.py apk "$RUNNER_TEMP/$APK_KIND-unsigned.apk"
+        run: |
+          python3 scripts/ci/fdroid-audit.py apk "$RUNNER_TEMP/$APK_KIND-unsigned.apk"
+          python3 scripts/ci/check-license-texts.py "$RUNNER_TEMP/$APK_KIND-unsigned.apk"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -115,17 +128,21 @@ jobs:
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '17.0.21+100000002'
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        env:
+          LD_LIBRARY_PATH: ""
         with:
           packages: platform-tools
 
       - name: Install verification tools
+        env:
+          LD_LIBRARY_PATH: ""
         run: |
           sdkmanager "build-tools;$ANDROID_BUILD_TOOLS"
           python3 -m pip install "fdroidserver==$F_DROID_SERVER_VERSION" 'androguard==4.1.4'
@@ -141,6 +158,8 @@ jobs:
           path: ${{ runner.temp }}/apks
 
       - name: Copy and verify a disposable signature using F-Droid
+        env:
+          LD_LIBRARY_PATH: ""
         run: |
           apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
           upstream="$RUNNER_TEMP/apks/upstream-unsigned.apk"

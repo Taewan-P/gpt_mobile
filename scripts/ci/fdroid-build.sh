@@ -59,10 +59,13 @@ Path(f"metadata/{app}.yml").write_text(yaml.safe_dump({
         "subdir": "app",
         "gradle": ["yes"],
         "ndk": "r28c",
-        # F-Droid runs "build" after its mandatory source scan.
-        "build": [
+        # Exercise the same release hooks and F-Droid scan order as fdroiddata.
+        "prebuild": [
             "python3 ../scripts/ci/fdroid-audit.py source ..",
-            'ANDROID_NDK_HOME="$$NDK$$" python3 ../scripts/prepare_npu_runtime.py',
+            'bash ../distribution/fdroid/build-steps.sh prebuild "$$SDK$$" "$$NDK$$" "$$COMMIT$$"',
+        ],
+        "build": [
+            'bash ../distribution/fdroid/build-steps.sh build "$$SDK$$" "$$NDK$$" "$$COMMIT$$"',
         ],
     }],
 }))
