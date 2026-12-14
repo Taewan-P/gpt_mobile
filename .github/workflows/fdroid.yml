@@ -1,0 +1,174 @@
+name: F-Droid compatibility
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fdroid-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  F_DROID_SERVER_VERSION: '2.4.6'
+  ANDROID_BUILD_TOOLS: '37.0.0'
+  ANDROID_NDK: '28.2.13676358' # r28c
+  JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+  LD_LIBRARY_PATH: ''
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: fdroid
+            name: F-Droid source scan and rebuild
+          - kind: upstream
+            name: Standard unsigned release build
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install build SDK and NDK
+        run: |
+          sdkmanager "platforms;android-35" "platforms;android-37.0" \
+            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK"
+
+      - name: Install F-Droid tools
+        if: matrix.kind == 'fdroid'
+        run: python3 -m pip install "fdroidserver==$F_DROID_SERVER_VERSION" 'androguard==4.1.4'
+
+      - name: Run F-Droid source scan, rebuild and scan the APK
+        if: matrix.kind == 'fdroid'
+        run: bash scripts/ci/fdroid-build.sh "$RUNNER_TEMP/fdroid-unsigned.apk"
+
+      - name: Build the standard unsigned release APK
+        if: matrix.kind == 'upstream'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK"
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python3 scripts/ci/fdroid-audit.py source .
+          python3 scripts/prepare_npu_runtime.py
+          ./gradlew :app:assembleRelease --no-daemon --no-build-cache --console plain
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/upstream-unsigned.apk"
+
+      - name: Audit the APK's native payload and licenses
+        env:
+          APK_KIND: ${{ matrix.kind }}
+        run: python3 scripts/ci/fdroid-audit.py apk "$RUNNER_TEMP/$APK_KIND-unsigned.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fdroid-${{ matrix.kind }}-${{ github.sha }}
+          path: ${{ runner.temp }}/${{ matrix.kind }}-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+          overwrite: true
+
+  verify:
+    name: F-Droid verification gate
+    needs: build
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require both builds and APK audits to pass
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          if [[ "$BUILD_RESULT" != success ]]; then
+            echo "::error::F-Droid and standard release builds must both succeed (result: $BUILD_RESULT)"
+            exit 1
+          fi
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install verification tools
+        run: |
+          sdkmanager "build-tools;$ANDROID_BUILD_TOOLS"
+          python3 -m pip install "fdroidserver==$F_DROID_SERVER_VERSION" 'androguard==4.1.4'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fdroid-fdroid-${{ github.sha }}
+          path: ${{ runner.temp }}/apks
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fdroid-upstream-${{ github.sha }}
+          path: ${{ runner.temp }}/apks
+
+      - name: Copy and verify a disposable signature using F-Droid
+        run: |
+          apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
+          upstream="$RUNNER_TEMP/apks/upstream-unsigned.apk"
+          rebuilt="$RUNNER_TEMP/apks/fdroid-unsigned.apk"
+          test -s "$upstream"
+          test -s "$rebuilt"
+          sha256sum "$upstream" "$rebuilt"
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$work/test.p12" \
+            -storepass test-only -keypass test-only -alias test -keyalg RSA \
+            -keysize 2048 -validity 2 -dname 'CN=F-Droid CI test only'
+          "$apksigner" sign --alignment-preserved true --ks "$work/test.p12" \
+            --ks-pass pass:test-only --out "$work/standard-signed.apk" "$upstream"
+          python3 - "$apksigner" "$work" "$rebuilt" <<'PY'
+          import sys
+          from pathlib import Path
+          from fdroidserver import common
+
+          apksigner, work, rebuilt = sys.argv[1:]
+          common.config = {"apksigner": apksigner}
+          failure = common.verify_apks(str(Path(work) / "standard-signed.apk"), rebuilt, work)
+          if failure is not None:
+              raise SystemExit(failure)
+          print("F-Droid verified the rebuilt APK with the copied disposable signature.")
+          PY
+          if ! cmp -s "$upstream" "$rebuilt"; then
+            echo "::error::Unsigned release and F-Droid APKs are not byte-identical."
+            exit 1
+          fi
+          echo 'F-Droid source/binary scans, native audits and signature-copy verification passed.' >> "$GITHUB_STEP_SUMMARY"
