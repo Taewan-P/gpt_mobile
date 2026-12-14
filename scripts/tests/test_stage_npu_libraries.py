@@ -158,18 +158,55 @@ class PrepareNpuRuntimeTest(unittest.TestCase):
                 prepare_npu_runtime.fetch("input", "https://example.test/input", digest)
             self.assertEqual(list(root.iterdir()), [])
 
+    def _new_litert_archive(self, cache):
+        ref = prepare_npu_runtime.LITERT_REF
+        archive = cache / f"litert-{ref}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for filename in ("WORKSPACE", ".bazelrc", "LICENSE"):
+                name = tarfile.TarInfo(f"LiteRT-{ref}/{filename}")
+                name.size = len(b"test")
+                tar.addfile(name, io.BytesIO(b"test"))
+        return archive
+
+    def test_offline_reuses_extracted_litert_without_replacing_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = Path(root)
+            archive = self._new_litert_archive(cache)
+            digest = prepare_npu_runtime.sha256(archive)
+            workspace = prepare_npu_runtime.prepare_litert_source(archive, cache, digest)
+            source = workspace / "WORKSPACE"
+            initial_stat = source.stat()
+            with patch.object(tarfile, "open", side_effect=AssertionError("offline must not re-extract")):
+                self.assertEqual(prepare_npu_runtime.prepare_litert_source(
+                    archive, cache, digest, offline=True
+                ), workspace)
+            self.assertEqual(source.stat(), initial_stat)
+
+    def test_offline_requires_matching_extraction_marker_and_workspace(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = Path(root)
+            archive = self._new_litert_archive(cache)
+            digest = prepare_npu_runtime.sha256(archive)
+            with self.assertRaisesRegex(ValueError, "--fetch-only"):
+                prepare_npu_runtime.prepare_litert_source(archive, cache, digest, offline=True)
+            workspace = prepare_npu_runtime.prepare_litert_source(archive, cache, digest)
+            with self.assertRaisesRegex(ValueError, "--fetch-only"):
+                prepare_npu_runtime.prepare_litert_source(archive, cache, "wrong marker", offline=True)
+            (workspace / ".bazelrc").unlink()
+            with self.assertRaisesRegex(ValueError, "--fetch-only"):
+                prepare_npu_runtime.prepare_litert_source(archive, cache, digest, offline=True)
+            prepare_npu_runtime.prepare_litert_source(archive, cache, digest)
+            self.assertTrue((workspace / ".bazelrc").is_file())
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux release build contract")
     def test_prefetch_analyzes_same_target_and_offline_disables_fetch(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             cache = root / "external cache"
             cache.mkdir()
-            ref = prepare_npu_runtime.LITERT_REF
-            archive = cache / f"litert-{ref}.tar.gz"
-            with tarfile.open(archive, "w:gz") as tar:
-                name = tarfile.TarInfo(f"LiteRT-{ref}/LICENSE")
-                name.size = len(b"notice")
-                tar.addfile(name, io.BytesIO(b"notice"))
+            archive = self._new_litert_archive(cache)
+            digest = prepare_npu_runtime.sha256(archive)
+            workspace = prepare_npu_runtime.prepare_litert_source(archive, cache, digest)
             fake_bazel = root / "fake-bazel"
             log = root / "bazel-arguments"
             fake_bazel.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$BAZEL_ARGUMENT_LOG"\n')
@@ -182,7 +219,7 @@ class PrepareNpuRuntimeTest(unittest.TestCase):
                 "NPU_CACHE_DIR": str(cache),
             }
             script = prepare_npu_runtime.ROOT / "scripts/build_npu_dispatch.sh"
-            command = [str(script), str(archive)]
+            command = [str(script), str(workspace)]
             subprocess.run([*command, "--fetch-only"], env=env, check=True)
             arguments = log.read_text().splitlines()
             self.assertIn("build", arguments)
@@ -220,12 +257,13 @@ class PrepareNpuRuntimeTest(unittest.TestCase):
                 patch.dict(os.environ, env, clear=True),
                 patch.object(sys, "argv", ["prepare_npu_runtime.py"]),
                 patch.object(prepare_npu_runtime, "fetch", return_value=ndk / "pinned-litert") as fetch,
+                patch.object(prepare_npu_runtime, "prepare_litert_source", return_value=ndk / "source"),
                 patch.object(prepare_npu_runtime.subprocess, "run") as run,
             ):
                 prepare_npu_runtime.main()
             command = run.call_args.args[0]
             passed_env = run.call_args.kwargs["env"]
-            self.assertEqual(command[1:], [str(ndk / "pinned-litert")])
+            self.assertEqual(command[1:], [str(ndk / "source")])
             self.assertEqual(fetch.call_count, 1)
             self.assertTrue(fetch.call_args.args[0].startswith("litert-"))
             self.assertNotIn("LITERT_QAIRT_SDK", passed_env)

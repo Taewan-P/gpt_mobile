@@ -1,0 +1,8 @@
+{
+  "uniqueId": "native:abseil",
+  "name": "Abseil C++",
+  "website": "https://github.com/abseil/abseil-cpp",
+  "licenses": [
+    "Apache-2.0"
+  ]
+}

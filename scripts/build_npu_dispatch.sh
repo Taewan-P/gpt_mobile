@@ -4,23 +4,9 @@ set -euo pipefail
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to NDK r28c}"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cache="${NPU_CACHE_DIR:?Run scripts/prepare_npu_runtime.py to verify the native build inputs}"
-archive="${1:?Missing verified LiteRT source archive}"
+workspace="${1:?Missing verified LiteRT workspace}"
 mode="${2:-}"
-ref=9fe5be45564c868408e6514c8aabb83e211a0911
-python3 - "$archive" "$cache" "$ref" <<'EXTRACT'
-import pathlib, shutil, sys, tarfile, tempfile
-
-archive, cache = map(pathlib.Path, sys.argv[1:3])
-directory = "LiteRT-" + sys.argv[3]
-destination = cache / directory
-with tempfile.TemporaryDirectory(dir=cache) as scratch:
-    with tarfile.open(archive) as tar:
-        tar.extractall(scratch, filter="data")
-    if destination.exists():
-        shutil.rmtree(destination)
-    (pathlib.Path(scratch) / directory).replace(destination)
-EXTRACT
-cd "$cache/LiteRT-$ref"
+cd "$workspace"
 bazel=("${BAZEL:-bazel}" "--output_user_root=$cache/bazel-root")
 # Host tools (flatbuffers) must be compiled with the same SDK the Bazel
 # toolchain recorded. Forcing Command Line Tools on a GitHub macOS runner

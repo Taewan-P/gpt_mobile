@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -64,6 +65,46 @@ def fetch(name, url, digest, *, cache=None, offline=False):
             partial.unlink(missing_ok=True)
 
 
+def prepare_litert_source(archive, cache, digest, *, offline=False):
+    """Preserve repository inputs and filesystem identity across the two phases."""
+    workspace = cache / f"LiteRT-{LITERT_REF}"
+    marker_name = ".gptmobile-verified-archive"
+    marker = workspace / marker_name
+
+    def valid_workspace(path):
+        return path.is_dir() and not path.is_symlink() and all(
+            (path / name).is_file() and not (path / name).is_symlink()
+            for name in ("WORKSPACE", ".bazelrc", "LICENSE")
+        )
+
+    if (
+        valid_workspace(workspace)
+        and marker.is_file()
+        and not marker.is_symlink()
+        and marker.read_text(encoding="ascii", errors="replace").strip() == digest
+    ):
+        return workspace
+    if offline:
+        raise ValueError("Missing or invalid extracted LiteRT workspace; run --fetch-only before --offline")
+
+    # The caller has already validated the archive against the pinned SHA-256.
+    # Extract in a sibling temporary directory and write the marker only once
+    # extraction succeeds. Never replace a usable source tree between phases.
+    with tempfile.TemporaryDirectory(dir=cache) as scratch:
+        with tarfile.open(archive) as tar:
+            tar.extractall(scratch, filter="data")
+        pending = Path(scratch) / workspace.name
+        if not valid_workspace(pending):
+            raise ValueError("Verified LiteRT archive lacks the expected workspace files")
+        (pending / marker_name).write_text(digest + "\n", encoding="ascii")
+        if workspace.is_symlink() or (workspace.exists() and not workspace.is_dir()):
+            workspace.unlink()
+        elif workspace.is_dir():
+            shutil.rmtree(workspace)
+        pending.replace(workspace)
+    return workspace
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -105,7 +146,8 @@ def main():
         f"litert-{LITERT_REF}.tar.gz", f"https://github.com/google-ai-edge/LiteRT/archive/{LITERT_REF}.tar.gz",
         LITERT_DIGEST, cache=cache, offline=args.offline,
     )
-    command = [str(ROOT / "scripts/build_npu_dispatch.sh"), str(archive)]
+    workspace = prepare_litert_source(archive, cache, LITERT_DIGEST, offline=args.offline)
+    command = [str(ROOT / "scripts/build_npu_dispatch.sh"), str(workspace)]
     if args.fetch_only:
         command.append("--fetch-only")
     if args.offline:

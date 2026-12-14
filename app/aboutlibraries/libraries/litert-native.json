@@ -1,0 +1,8 @@
+{
+  "uniqueId": "native:litert",
+  "name": "LiteRT (native Tensor dispatch)",
+  "website": "https://github.com/google-ai-edge/LiteRT",
+  "licenses": [
+    "Apache-2.0"
+  ]
+}

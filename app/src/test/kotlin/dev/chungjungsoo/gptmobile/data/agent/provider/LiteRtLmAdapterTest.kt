@@ -1273,6 +1273,72 @@ class LiteRtLmAdapterTest {
         assertEquals(LiteRtLmAdapter.DEFAULT_MODEL_REPLACEMENT_REQUIRED, events.filterIsInstance<ProviderEvent.Failed>().single().message)
     }
 
+    @Test
+    fun legacyPinnedNpu_withoutArtifactMetadata_fallsBackToGpuThenCpuForGenericDownload() = runBlocking {
+        for (catalog in listOf(emptyList(), listOf(upgradedEntry().copy(downloadUrl = "")))) {
+            val models = upgradedModels(fileName = "default.litertlm", commit = "hash")
+            val runtime = FakeLocalRuntime().apply {
+                failLoadEngineIf = { if (it.accelerator == LocalAccelerators.GPU) IllegalStateException("GPU unavailable") else null }
+            }
+            val adapter = adapter(runtime, models, FakeModelCatalogRepository(catalog), deviceSocModel = "SM8750")
+            val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+
+            assertEquals(LocalAccelerators.GPU, adapter.resolvedAccelerator(platform))
+            val events = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList()).toList()
+
+            assertEquals(listOf(LocalAccelerators.GPU, LocalAccelerators.CPU), runtime.loadEngineCalls.map { it.accelerator })
+            assertEquals(LocalAccelerators.CPU, adapter.resolvedAccelerator(platform))
+            assertTrue(events.none { it is ProviderEvent.Failed })
+        }
+    }
+
+    @Test
+    fun legacyPinnedNpu_withoutArtifactMetadata_neverLoadsKnownNpuVariants() = runBlocking {
+        val cases = listOf(
+            "Gemma3-1B-IT_q4_ekv1280_sm8750.litertlm" to emptyList(),
+            "Gemma3-1B-IT_q4_ekv1280_mt6991.litertlm" to emptyList(),
+            "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to emptyList(),
+            "tensor.litertlm" to listOf(upgradedEntry().copy(downloadUrl = "")),
+            "compiled.litertlm" to listOf(
+                upgradedEntry().copy(
+                    downloadUrl = "",
+                    socToModelFiles = mapOf(
+                        "Tensor G5" to SocVariant(downloadUrl = "https://huggingface.co/test/model/resolve/hash/compiled.litertlm")
+                    )
+                )
+            )
+        )
+        for ((fileName, catalog) in cases) {
+            val models = upgradedModels(fileName = fileName, commit = "hash")
+            val runtime = FakeLocalRuntime()
+            val adapter = adapter(runtime, models, FakeModelCatalogRepository(catalog), deviceSocModel = "MT6991")
+            val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+            val events = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList()).toList()
+
+            assertTrue(runtime.loadEngineCalls.isEmpty())
+            assertEquals(LiteRtLmAdapter.DEFAULT_INCOMPATIBLE_LEGACY_MODEL, events.filterIsInstance<ProviderEvent.Failed>().single().message)
+            assertEquals(fileName, models.getById(platform.model)?.fileName)
+        }
+    }
+
+    @Test
+    fun legacyPinnedNpu_warnsOnlyWhenCompatibleEngineIsNewlyLoaded() = runBlocking {
+        val models = upgradedModels(fileName = "default.litertlm", commit = "hash")
+        val runtime = FakeLocalRuntime()
+        val adapter = adapter(runtime, models, FakeModelCatalogRepository(listOf(upgradedEntry())), deviceSocModel = "MT6991")
+        val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+
+        suspend fun notices() = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList())
+            .toList()
+            .filterIsInstance<ProviderEvent.Notice>()
+            .map { it.message }
+
+        assertEquals(listOf(LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU), notices())
+        assertTrue(notices().isEmpty())
+        runtime.unloadEngine()
+        assertEquals(listOf(LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU), notices())
+    }
+
     private fun upgradedEntry() = CatalogEntry(
         id = "gemma3-1b-it",
         downloadUrl = "https://huggingface.co/test/model/resolve/hash/default.litertlm",
@@ -1297,7 +1363,7 @@ class LiteRtLmAdapterTest {
     @Test
     fun manualNpu_withoutCompatibleCatalog_doesNotRunUnknownArtifact() = runBlocking {
         val runtime = FakeLocalRuntime()
-        val events = adapter(runtime).openSession(turns("hello"), localPlatform().copy(accelerator = "npu"))
+        val events = adapter(runtime, deviceSocModel = "Tensor G5").openSession(turns("hello"), localPlatform().copy(accelerator = "npu"))
             .streamRound(emptyList(), emptyList()).toList()
 
         assertTrue(runtime.loadEngineCalls.isEmpty())

@@ -63,6 +63,67 @@ class NpuRuntimeLibrariesTest {
         helper().prepare("Tensor G6")
     }
 
+    @Test
+    fun `retired dispatch cleanup preserves unknown files and never follows links`() {
+        val root = tmp.newFolder("npu-dispatch")
+        val native = tmp.newFolder("lib")
+        val outside = tmp.newFolder("models")
+        val model = File(outside, "saved.litertlm").apply { writeText("model") }
+        val externalDispatch = File(outside, "libLiteRtDispatch_Qualcomm.so").apply { writeText("keep") }
+        val qualcomm = File(root, "sm8750").apply { mkdir() }
+        val mediatek = File(root, "mt6991").apply { mkdir() }
+        val symlinkDirectory = File(root, "sm8650").toPath()
+        Files.createSymbolicLink(symlinkDirectory, outside.toPath())
+        Files.createSymbolicLink(File(qualcomm, "libLiteRtDispatch_Qualcomm.so").toPath(), model.toPath())
+        File(qualcomm, "libQnnHtpV79Skel.so").writeText("obsolete")
+        File(mediatek, "libLiteRtDispatch_MediaTek.so").writeText("obsolete")
+        val unknownFile = File(mediatek, "some-data").apply { writeText("keep") }
+        val unknownDir = File(root, "future").apply { mkdir() }
+
+        NpuRuntimeLibraries(native, root).removeObsoleteDispatch("SM8750")
+
+        assertFalse(qualcomm.exists())
+        assertEquals(setOf("some-data"), mediatek.list()?.toSet())
+        assertTrue(Files.isSymbolicLink(symlinkDirectory))
+        assertTrue(unknownDir.isDirectory)
+        assertEquals("model", model.readText())
+        assertEquals("keep", externalDispatch.readText())
+        assertEquals("keep", unknownFile.readText())
+    }
+
+    @Test
+    fun `obsolete dispatch root is removed when empty and cleanup is idempotent`() {
+        val native = tmp.newFolder("lib")
+        val root = tmp.newFolder("npu-dispatch")
+        val vendor = File(root, "mt6993").apply { mkdir() }
+        File(vendor, "libLiteRtDispatch_MediaTek.so").writeText("obsolete")
+        val helper = NpuRuntimeLibraries(native, root)
+
+        repeat(2) { helper.removeObsoleteDispatch("MT6993") }
+
+        assertFalse(root.exists())
+    }
+
+    @Test
+    fun `retired dispatch cleanup skips Tensor devices and symlinked roots`() {
+        val native = tmp.newFolder("lib")
+        val outside = tmp.newFolder("outside")
+        val root = tmp.newFolder("npu-dispatch")
+        val vendor = File(root, "mt6993").apply { mkdir() }
+        val artifact = File(vendor, "libLiteRtDispatch_MediaTek.so").apply { writeText("keep") }
+        val externalVendor = File(outside, "mt6993").apply { mkdir() }
+        val externalArtifact = File(externalVendor, "libLiteRtDispatch_MediaTek.so").apply { writeText("keep") }
+        val symlink = File(tmp.root, "symlink")
+        Files.createSymbolicLink(symlink.toPath(), outside.toPath())
+
+        NpuRuntimeLibraries(native, root).removeObsoleteDispatch("Tensor G6")
+        NpuRuntimeLibraries(native, symlink).removeObsoleteDispatch("MT6993")
+
+        assertEquals("keep", artifact.readText())
+        assertEquals("keep", externalArtifact.readText())
+        assertTrue(Files.isSymbolicLink(symlink.toPath()))
+    }
+
     private fun helper(): NpuRuntimeLibraries = NpuRuntimeLibraries(tmp.newFolder("lib"), tmp.newFolder("dispatch"))
 
     private fun writeElf(file: File) {

@@ -2,6 +2,12 @@
 
 The same APK is used for GitHub releases and F-Droid. It supports CPU and GPU local inference, plus NPU acceleration on supported Tensor devices. Qualcomm and MediaTek NPU support and vendor SDK inputs are not included.
 
-Run `python3 scripts/prepare_npu_runtime.py` with Python 3.12+ and NDK r28c (28.2.13676358) before assembling. The script obtains pinned Bazel and builds the Tensor dispatch from the Litert-LM 0.17.0 LiteRT revision `9fe5be45564c868408e6514c8aabb83e211a0911`. The same NDK revision is used for Gradle packaging. The staged library and its Apache-2.0 notice are included in the APK; the Tensor driver comes from the device. The stage does not download SDKs from Qualcomm or MediaTek.
+Run `python3 scripts/prepare_npu_runtime.py` with Python 3.12+ and NDK r28c (28.2.13676358) before assembling. The script obtains pinned Bazel and builds the Tensor dispatch from the Litert-LM 0.17.0 LiteRT revision `9fe5be45564c868408e6514c8aabb83e211a0911`. The same NDK revision is used for Gradle packaging. The staged library and its upstream Apache-2.0 notices are included in the APK; the Tensor driver comes from the device. The stage does not download SDKs from Qualcomm or MediaTek.
 
 The Gradle build checks that only the Tensor dispatch is staged and verifies its SHA-256. A successful build does not establish NPU execution on a device; compatible firmware and models are still required.
+
+The License screen credits LiteRT, Abseil C++, and FlatBuffers separately.
+`notices/npu-licenses/` retains the upstream LICENSE files for the LiteRT
+revision above and its Bazel-pinned Abseil C++ `20260526.0` and FlatBuffers
+`25.9.23` inputs. When changing the source pins, review these notices and
+the corresponding entries in `app/aboutlibraries/libraries/`.

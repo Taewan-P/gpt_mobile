@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Fail if the application license catalog contains an empty or missing body."""
+"""Verify that release-license text and native attributions are usable offline."""
 import argparse
 import json
 from pathlib import Path
 from zipfile import ZipFile
+
+
+NATIVE_NOTICES = {
+    "native:litert": "LiteRT-LICENSE",
+    "native:abseil": "ABSEIL-LICENSE",
+    "native:flatbuffers": "FLATBUFFERS-LICENSE",
+}
 
 
 def read_catalog(path):
@@ -11,6 +18,10 @@ def read_catalog(path):
         return json.loads(path.read_bytes())
     catalogs = []
     with ZipFile(path) as apk:
+        for notice in NATIVE_NOTICES.values():
+            name = f"assets/npu-licenses/{notice}"
+            if name not in apk.namelist() or b"Apache License" not in apk.read(name):
+                raise ValueError(f"missing native license notice: {notice}")
         for name in apk.namelist():
             if not name.startswith(("res/", "assets/")) or not name.endswith(".json"):
                 continue
@@ -34,7 +45,14 @@ def verify(catalog):
     empty = {key for key, license in licenses.items() if not (license.get("content") or "").strip()}
     if missing or empty:
         raise ValueError(f"missing license texts: {', '.join(sorted(missing | empty))}")
-    print(f"Verified nonempty bodies for {len(licenses)} license entries.")
+    template = {key for key, license in licenses.items() if "<<var;" in (license.get("content") or "")}
+    if template:
+        raise ValueError(f"raw SPDX template markers: {', '.join(sorted(template))}")
+    by_id = {library["uniqueId"]: library.get("licenses", []) for library in catalog["libraries"]}
+    missing_native = {key for key in NATIVE_NOTICES if "Apache-2.0" not in by_id.get(key, [])}
+    if missing_native:
+        raise ValueError(f"missing native library attributions: {', '.join(sorted(missing_native))}")
+    print(f"Verified {len(licenses)} license texts and {len(NATIVE_NOTICES)} native attributions.")
 
 
 if __name__ == "__main__":
