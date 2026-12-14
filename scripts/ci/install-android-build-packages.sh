@@ -11,6 +11,7 @@ build_tools=${ANDROID_BUILD_TOOLS:-37.0.0}
 # GitHub-hosted runners export ANDROID_NDK as the preinstalled NDK path
 # (/usr/local/lib/android/sdk/ndk/27.3.13750724). The revision, URL, size, and
 # SHA-1 below are one pinned tuple for NDK r28c.
+# Install destination is always $sdk_root/ndk/28.2.13676358.
 ndk_revision=28.2.13676358
 ndk_url=${ANDROID_NDK_URL:-https://dl.google.com/android/repository/android-ndk-r28c-linux.zip}
 # Official values from https://dl.google.com/android/repository/repository2-3.xml
