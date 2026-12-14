@@ -165,6 +165,10 @@ class ChatRepositoryImpl @Inject constructor(
             LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU
         ),
         requestModelReplacement = localModelReplacementCoordinator::request,
+        incompatibleLegacyModelError = contextString(
+            R.string.local_platform_incompatible_legacy_model,
+            LiteRtLmAdapter.DEFAULT_INCOMPATIBLE_LEGACY_MODEL
+        ),
         modelReplacementRequiredError = contextString(
             R.string.local_platform_model_replacement_required,
             LiteRtLmAdapter.DEFAULT_MODEL_REPLACEMENT_REQUIRED

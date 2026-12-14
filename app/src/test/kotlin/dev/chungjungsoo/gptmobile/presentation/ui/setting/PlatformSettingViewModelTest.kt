@@ -358,6 +358,18 @@ class PlatformSettingViewModelTest {
     }
 
     @Test
+    fun `existing unsupported NPU pin is displayed and selected as Auto without rewriting profile`() = runTest {
+        val settings = FakeSettingRepository(localPlatform(accelerator = LocalAccelerators.NPU))
+        val viewModel = localSettingsViewModel(settings, deviceSocModel = "MT6991")
+
+        assertEquals(LocalAccelerators.AUTO, viewModel.effectiveAcceleratorPreference(viewModel.platformState.value?.accelerator))
+        assertTrue(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.AUTO }.enabled)
+        assertFalse(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+        assertEquals(LocalAccelerators.NPU, viewModel.platformState.value?.accelerator)
+        assertTrue(settings.updatedPlatforms.isEmpty())
+    }
+
+    @Test
     fun `accelerator options always list CPU GPU and NPU with enabled flags`() = runTest {
         val viewModel = localSettingsViewModel(
             settings = FakeSettingRepository(localPlatform(model = "gpu-only")),
@@ -540,13 +552,13 @@ class PlatformSettingViewModelTest {
                         id = "cpu-gpu",
                         supportedAccelerators = listOf("cpu", "gpu", "npu"),
                         socToModelFiles = mapOf(
-                            "SM8750" to SocVariant(modelFile = "npu.litertlm", contextSize = 1280)
+                            "Tensor G5" to SocVariant(modelFile = "npu.litertlm", contextSize = 1280)
                         )
                     )
                 )
             ),
             localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = true },
-            deviceSocModel = "SM8750"
+            deviceSocModel = "Tensor G5"
         )
 
         viewModel.updateMaxTokens(4096)

@@ -10,8 +10,10 @@ import dev.chungjungsoo.gptmobile.data.agent.ProviderEvent
 import dev.chungjungsoo.gptmobile.data.agent.ToolResultContent
 import dev.chungjungsoo.gptmobile.data.catalog.CatalogEntry
 import dev.chungjungsoo.gptmobile.data.context.ConversationTurn
+import dev.chungjungsoo.gptmobile.data.database.entity.LocalModel
 import dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveContent
+import dev.chungjungsoo.gptmobile.data.localmodel.LocalModelDownloadPaths
 import dev.chungjungsoo.gptmobile.data.localmodel.ResolvedModelDownload
 import dev.chungjungsoo.gptmobile.data.localruntime.ConversationFingerprint
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalAccelerators
@@ -56,7 +58,8 @@ class LiteRtLmAdapter(
     private val loadImageBytes: suspend (ChatAttachment) -> ByteArray? = { null },
     private val requestModelReplacement: (CatalogEntry, ResolvedModelDownload, String) -> Unit = { _, _, _ -> },
     private val modelReplacementRequiredError: String = DEFAULT_MODEL_REPLACEMENT_REQUIRED,
-    private val npuUnavailableGpuNotice: String = DEFAULT_NPU_UNAVAILABLE_GPU
+    private val npuUnavailableGpuNotice: String = DEFAULT_NPU_UNAVAILABLE_GPU,
+    private val incompatibleLegacyModelError: String = DEFAULT_INCOMPATIBLE_LEGACY_MODEL
 ) {
     private data class OpenConversation(
         val profileUid: String,
@@ -75,9 +78,16 @@ class LiteRtLmAdapter(
 
     suspend fun resolvedAccelerator(platform: PlatformV2): String {
         val entry = modelCatalogRepository?.getCachedVisibleEntries()?.firstOrNull { it.id == platform.model }
-            ?: return if (platform.accelerator == "auto") LocalAccelerators.GPU else LocalAccelerators.normalize(platform.accelerator)
-        return localModelExecutionTargets(entry, platform.accelerator, deviceSocModel, localRuntime.isNpuAvailable())
-            .firstOrNull { (platform.model to it) !in failedTargets }
+        if (entry.hasArtifactMetadata()) {
+            return localModelExecutionTargets(checkNotNull(entry), platform.accelerator, deviceSocModel, localRuntime.isNpuAvailable())
+                .firstOrNull { (platform.model to it) !in failedTargets }
+                ?.accelerator ?: LocalAccelerators.CPU
+        }
+        val isNpuUpgrade = LocalAccelerators.usesNpuUpgradeFallback(platform.accelerator, deviceSocModel)
+        val path = localModelRepository.resolveDownloadedPath(platform.model)
+        val retained = if (isNpuUpgrade) localModelRepository.getById(platform.model) else null
+        return targetsWithoutArtifactMetadata(platform, entry, path, retained, isNpuUpgrade)
+            .firstOrNull { path == null || (path to it) !in failedTargets }
             ?.accelerator ?: LocalAccelerators.CPU
     }
 
@@ -318,6 +328,37 @@ class LiteRtLmAdapter(
         }
     }
 
+    private fun CatalogEntry?.hasArtifactMetadata(): Boolean = this != null && downloadUrl.isNotBlank()
+
+    private fun targetsWithoutArtifactMetadata(
+        platform: PlatformV2,
+        entry: CatalogEntry?,
+        path: String?,
+        retained: LocalModel?,
+        isNpuUpgrade: Boolean
+    ): List<LocalModelExecutionTarget> {
+        val order = when (LocalAccelerators.normalize(platform.accelerator)) {
+            LocalAccelerators.AUTO, LocalAccelerators.GPU -> listOf(LocalAccelerators.GPU, LocalAccelerators.CPU)
+            LocalAccelerators.NPU -> if (isNpuUpgrade && isGenericDownloadWithoutMetadata(entry, path, retained)) {
+                listOf(LocalAccelerators.GPU, LocalAccelerators.CPU)
+            } else {
+                emptyList()
+            }
+            else -> listOf(LocalAccelerators.CPU)
+        }
+        return order.map { LocalModelExecutionTarget(it, ResolvedModelDownload("", "", "", 0)) }
+    }
+
+    private fun isGenericDownloadWithoutMetadata(entry: CatalogEntry?, path: String?, retained: LocalModel?): Boolean {
+        // Production paths come from the retained model row; do not guess if it changed or went missing.
+        val fileName = retained?.fileName?.takeIf { it.isNotBlank() && path?.substringAfterLast('/') == it } ?: return false
+        if (NPU_VARIANT_NAME.containsMatchIn(fileName)) return false
+        return entry?.socToModelFiles?.values.orEmpty().none { variant ->
+            fileName.equals(variant.modelFile, ignoreCase = true) ||
+                fileName.equals(LocalModelDownloadPaths.fileNameFromUrl(variant.downloadUrl), ignoreCase = true)
+        }
+    }
+
     private suspend fun LocalRuntime.loadCompatibleEngine(
         platform: PlatformV2,
         entry: CatalogEntry?,
@@ -328,17 +369,15 @@ class LiteRtLmAdapter(
         val path = localModelRepository.resolveDownloadedPath(platform.model)
             ?: throw LocalEngineLoadException(modelNotDownloadedError)
         val retained = localModelRepository.getById(platform.model)
-        val hasArtifactMetadata = entry != null && entry.downloadUrl.isNotBlank()
+        val hasArtifactMetadata = entry.hasArtifactMetadata()
+        val isNpuUpgrade = LocalAccelerators.usesNpuUpgradeFallback(platform.accelerator, deviceSocModel)
         val targets = if (hasArtifactMetadata) {
             localModelExecutionTargets(checkNotNull(entry), platform.accelerator, deviceSocModel, isNpuAvailable())
         } else {
-            // Older cached catalogs may lack artifact metadata. CPU/GPU remain usable; NPU requires a known variant.
-            val order = when (platform.accelerator?.lowercase()) {
-                "auto", LocalAccelerators.GPU -> listOf(LocalAccelerators.GPU, LocalAccelerators.CPU)
-                LocalAccelerators.NPU -> emptyList()
-                else -> listOf(LocalAccelerators.CPU)
-            }
-            order.map { LocalModelExecutionTarget(it, ResolvedModelDownload("", "", "", 0)) }
+            targetsWithoutArtifactMetadata(platform, entry, path, retained, isNpuUpgrade)
+        }
+        if (isNpuUpgrade && !hasArtifactMetadata && targets.isEmpty()) {
+            throw LocalEngineLoadException(incompatibleLegacyModelError)
         }
         var replacement: LocalModelExecutionTarget? = null
         var failedAccelerator: String? = null
@@ -362,18 +401,20 @@ class LiteRtLmAdapter(
                 continue
             }
             try {
-                if (!isEngineLoaded(spec) && loadingModelNotice.isNotBlank()) {
+                val needsEngineLoad = !isEngineLoaded(spec)
+                if (needsEngineLoad && loadingModelNotice.isNotBlank()) {
                     send(ProviderEvent.Notice(loadingModelNotice))
                 }
                 loadEngine(spec)
-                if (failedAccelerator != null) {
-                    val notice = when {
-                        target.accelerator == LocalAccelerators.CPU && failedAccelerator == LocalAccelerators.GPU -> gpuUnavailableNotice
-                        target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
-                        else -> npuUnavailableGpuNotice
-                    }
-                    if (notice.isNotBlank()) send(ProviderEvent.Notice(notice, persistent = true))
+                val notice = when {
+                    isNpuUpgrade && !needsEngineLoad -> null
+                    !isNpuUpgrade && failedAccelerator == null -> null
+                    isNpuUpgrade && target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
+                    target.accelerator == LocalAccelerators.CPU && failedAccelerator == LocalAccelerators.GPU -> gpuUnavailableNotice
+                    target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
+                    else -> npuUnavailableGpuNotice
                 }
+                if (!notice.isNullOrBlank()) send(ProviderEvent.Notice(notice, persistent = true))
                 return spec
             } catch (error: CancellationException) {
                 throw error
@@ -479,6 +520,14 @@ class LiteRtLmAdapter(
         const val DEFAULT_GPU_UNAVAILABLE = "GPU unavailable on this device — running on CPU"
         const val DEFAULT_NPU_UNAVAILABLE_GPU = "NPU unavailable on this device — running on GPU"
         const val DEFAULT_NPU_UNAVAILABLE = "NPU unavailable on this device — running on CPU"
+
+        // Older published catalog snapshots encode the vendor/SoC in their NPU filenames.
+        private val NPU_VARIANT_NAME = Regex(
+            """(?:^|[^a-z0-9])(?:qualcomm|mediatek|sm8[0-9]{3}|mt[0-9]{4}|tensor|npu)(?=[^a-z0-9]|$)""",
+            RegexOption.IGNORE_CASE
+        )
+        const val DEFAULT_INCOMPATIBLE_LEGACY_MODEL =
+            "This download may require an unsupported NPU. Open Settings → Local Models and refresh the catalog to find a compatible model."
         const val DEFAULT_MODEL_REPLACEMENT_REQUIRED = "A compatible model download is needed. Confirm the replacement, then retry your message after downloading."
         const val DEFAULT_ENGINE_LOAD_FAILED = "Couldn't load the local model on this device"
         const val MAX_IMAGES_PER_MESSAGE = 10

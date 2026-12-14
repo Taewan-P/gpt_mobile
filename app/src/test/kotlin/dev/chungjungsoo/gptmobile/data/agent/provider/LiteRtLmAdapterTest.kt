@@ -62,7 +62,7 @@ class LiteRtLmAdapterTest {
                     id = "gemma3-1b-it",
                     downloadUrl = "https://huggingface.co/test/model/resolve/hash/default.litertlm",
                     supportedAccelerators = listOf("npu", "gpu", "cpu"),
-                    socToModelFiles = mapOf("SM8750" to SocVariant(modelFile = "npu.litertlm", commitHash = "hash"))
+                    socToModelFiles = mapOf("Tensor G5" to SocVariant(modelFile = "npu.litertlm", commitHash = "hash"))
                 )
             )
         )
@@ -79,12 +79,12 @@ class LiteRtLmAdapterTest {
                 )
             )
         )
-        val adapter = adapter(runtime, models = models, catalog = catalog, deviceSocModel = "SM8750")
+        val adapter = adapter(runtime, models = models, catalog = catalog, deviceSocModel = "Tensor G5")
 
         val events = adapter.openSession(turns("hello"), localPlatform().copy(accelerator = "npu"))
             .streamRound(emptyList(), emptyList()).toList()
 
-        assertTrue(runtime.loadEngineCalls.none { it.accelerator == "cpu" || it.accelerator == "gpu" })
+        assertEquals(listOf("npu"), runtime.loadEngineCalls.map { it.accelerator })
         assertTrue(runtime.sendMessageCalls.isEmpty())
         assertTrue(events.any { it is ProviderEvent.Failed })
     }
@@ -1228,9 +1228,142 @@ class LiteRtLmAdapterTest {
     }
 
     @Test
+    fun legacyPinnedNpu_usesExistingBaseModelOnGpuOrCpu() = runBlocking {
+        val models = upgradedModels(fileName = "default.litertlm", commit = "hash")
+        val runtime = FakeLocalRuntime().apply {
+            failLoadEngineIf = { if (it.accelerator == LocalAccelerators.GPU) IllegalStateException("GPU unavailable") else null }
+            scriptedEvents = listOf(listOf(LocalRuntimeEvent.TextDelta("ok"), LocalRuntimeEvent.Done))
+        }
+        val adapter = adapter(
+            runtime,
+            models,
+            FakeModelCatalogRepository(listOf(upgradedEntry())),
+            deviceSocModel = "SM8750",
+            requestModelReplacement = { _, _, _ -> error("Base model does not need replacement") }
+        )
+        val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+
+        assertEquals(LocalAccelerators.GPU, adapter.resolvedAccelerator(platform))
+        val events = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList()).toList()
+
+        assertEquals(listOf(LocalAccelerators.GPU, LocalAccelerators.CPU), runtime.loadEngineCalls.map { it.accelerator })
+        assertTrue(runtime.loadEngineCalls.all { it.modelPath == "/models/default.litertlm" })
+        assertTrue(events.none { it is ProviderEvent.Failed })
+    }
+
+    @Test
+    fun legacyPinnedNpu_requestsReplacementAndNeverRunsDownloadedVendorModelOnGpuOrCpu() = runBlocking {
+        val models = upgradedModels(fileName = "mediatek.litertlm", commit = "legacy-hash")
+        val runtime = FakeLocalRuntime()
+        val requests = mutableListOf<String>()
+        val adapter = adapter(
+            runtime,
+            models,
+            FakeModelCatalogRepository(listOf(upgradedEntry())),
+            deviceSocModel = "MT6991",
+            requestModelReplacement = { _, target, accelerator -> requests += "$accelerator:${target.fileName}:${target.commitHash}" }
+        )
+        val events = adapter.openSession(turns("hello"), localPlatform().copy(accelerator = LocalAccelerators.NPU))
+            .streamRound(emptyList(), emptyList()).toList()
+
+        assertEquals(listOf("gpu:default.litertlm:hash"), requests)
+        assertTrue(runtime.loadEngineCalls.isEmpty())
+        assertTrue(models.startDownloadCalls.isEmpty())
+        assertEquals("mediatek.litertlm", models.getById("gemma3-1b-it")?.fileName)
+        assertEquals(LiteRtLmAdapter.DEFAULT_MODEL_REPLACEMENT_REQUIRED, events.filterIsInstance<ProviderEvent.Failed>().single().message)
+    }
+
+    @Test
+    fun legacyPinnedNpu_withoutArtifactMetadata_fallsBackToGpuThenCpuForGenericDownload() = runBlocking {
+        for (catalog in listOf(emptyList(), listOf(upgradedEntry().copy(downloadUrl = "")))) {
+            val models = upgradedModels(fileName = "default.litertlm", commit = "hash")
+            val runtime = FakeLocalRuntime().apply {
+                failLoadEngineIf = { if (it.accelerator == LocalAccelerators.GPU) IllegalStateException("GPU unavailable") else null }
+            }
+            val adapter = adapter(runtime, models, FakeModelCatalogRepository(catalog), deviceSocModel = "SM8750")
+            val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+
+            assertEquals(LocalAccelerators.GPU, adapter.resolvedAccelerator(platform))
+            val events = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList()).toList()
+
+            assertEquals(listOf(LocalAccelerators.GPU, LocalAccelerators.CPU), runtime.loadEngineCalls.map { it.accelerator })
+            assertEquals(LocalAccelerators.CPU, adapter.resolvedAccelerator(platform))
+            assertTrue(events.none { it is ProviderEvent.Failed })
+        }
+    }
+
+    @Test
+    fun legacyPinnedNpu_withoutArtifactMetadata_neverLoadsKnownNpuVariants() = runBlocking {
+        val cases = listOf(
+            "Gemma3-1B-IT_q4_ekv1280_sm8750.litertlm" to emptyList(),
+            "Gemma3-1B-IT_q4_ekv1280_mt6991.litertlm" to emptyList(),
+            "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to emptyList(),
+            "tensor.litertlm" to listOf(upgradedEntry().copy(downloadUrl = "")),
+            "compiled.litertlm" to listOf(
+                upgradedEntry().copy(
+                    downloadUrl = "",
+                    socToModelFiles = mapOf(
+                        "Tensor G5" to SocVariant(downloadUrl = "https://huggingface.co/test/model/resolve/hash/compiled.litertlm")
+                    )
+                )
+            )
+        )
+        for ((fileName, catalog) in cases) {
+            val models = upgradedModels(fileName = fileName, commit = "hash")
+            val runtime = FakeLocalRuntime()
+            val adapter = adapter(runtime, models, FakeModelCatalogRepository(catalog), deviceSocModel = "MT6991")
+            val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+            val events = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList()).toList()
+
+            assertTrue(runtime.loadEngineCalls.isEmpty())
+            assertEquals(LiteRtLmAdapter.DEFAULT_INCOMPATIBLE_LEGACY_MODEL, events.filterIsInstance<ProviderEvent.Failed>().single().message)
+            assertEquals(fileName, models.getById(platform.model)?.fileName)
+        }
+    }
+
+    @Test
+    fun legacyPinnedNpu_warnsOnlyWhenCompatibleEngineIsNewlyLoaded() = runBlocking {
+        val models = upgradedModels(fileName = "default.litertlm", commit = "hash")
+        val runtime = FakeLocalRuntime()
+        val adapter = adapter(runtime, models, FakeModelCatalogRepository(listOf(upgradedEntry())), deviceSocModel = "MT6991")
+        val platform = localPlatform().copy(accelerator = LocalAccelerators.NPU)
+
+        suspend fun notices() = adapter.openSession(turns("hello"), platform).streamRound(emptyList(), emptyList())
+            .toList()
+            .filterIsInstance<ProviderEvent.Notice>()
+            .map { it.message }
+
+        assertEquals(listOf(LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU), notices())
+        assertTrue(notices().isEmpty())
+        runtime.unloadEngine()
+        assertEquals(listOf(LiteRtLmAdapter.DEFAULT_NPU_UNAVAILABLE_GPU), notices())
+    }
+
+    private fun upgradedEntry() = CatalogEntry(
+        id = "gemma3-1b-it",
+        downloadUrl = "https://huggingface.co/test/model/resolve/hash/default.litertlm",
+        supportedAccelerators = listOf("gpu", "cpu", "npu"),
+        socToModelFiles = mapOf("Tensor G5" to SocVariant(modelFile = "tensor.litertlm"))
+    )
+
+    private fun upgradedModels(fileName: String, commit: String) = FakeLocalModelRepository(
+        downloadedPaths = mapOf("gemma3-1b-it" to "/models/$fileName"),
+        initialModels = listOf(
+            dev.chungjungsoo.gptmobile.data.database.entity.LocalModel(
+                catalogEntryId = "gemma3-1b-it",
+                commitHash = commit,
+                fileName = fileName,
+                relativeDirectory = "models/gemma3-1b-it/$commit",
+                totalBytes = 100,
+                status = dev.chungjungsoo.gptmobile.data.localmodel.LocalModelStatus.READY
+            )
+        )
+    )
+
+    @Test
     fun manualNpu_withoutCompatibleCatalog_doesNotRunUnknownArtifact() = runBlocking {
         val runtime = FakeLocalRuntime()
-        val events = adapter(runtime).openSession(turns("hello"), localPlatform().copy(accelerator = "npu"))
+        val events = adapter(runtime, deviceSocModel = "Tensor G5").openSession(turns("hello"), localPlatform().copy(accelerator = "npu"))
             .streamRound(emptyList(), emptyList()).toList()
 
         assertTrue(runtime.loadEngineCalls.isEmpty())
@@ -1265,12 +1398,12 @@ class LiteRtLmAdapterTest {
                         downloadUrl = "https://huggingface.co/test/model/resolve/hash/default.litertlm",
                         supportedAccelerators = listOf("gpu", "cpu", "npu"),
                         socToModelFiles = mapOf(
-                            "SM8750" to SocVariant(modelFile = "npu.litertlm", contextSize = 1280)
+                            "Tensor G5" to SocVariant(modelFile = "npu.litertlm", contextSize = 1280)
                         )
                     )
                 )
             ),
-            deviceSocModel = "SM8750"
+            deviceSocModel = "Tensor G5"
         )
 
         adapter.openSession(

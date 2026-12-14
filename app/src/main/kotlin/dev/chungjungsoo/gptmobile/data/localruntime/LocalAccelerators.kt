@@ -57,6 +57,11 @@ object LocalAccelerators {
         }
     }
 
+    // Project old pins onto Auto without changing saved profiles. A missing driver on a
+    // supported Tensor device is not an upgrade migration; its explicit choice stays strict.
+    fun usesNpuUpgradeFallback(preference: String?, deviceSocModel: String): Boolean =
+        normalize(preference) == NPU && !NpuRuntimeLibraries.supportsSoc(deviceSocModel)
+
     fun selectable(
         supported: List<String>,
         socToModelFiles: Map<String, *> = emptyMap<String, Any>(),

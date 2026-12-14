@@ -3,6 +3,7 @@ package dev.chungjungsoo.gptmobile.presentation
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.hilt.work.HiltWorkerFactory
@@ -19,6 +20,7 @@ import dev.chungjungsoo.gptmobile.data.database.dao.AgentPersistenceDao
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentRunDao
 import dev.chungjungsoo.gptmobile.data.localmodel.PendingLocalPlatformActivator
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntime
+import dev.chungjungsoo.gptmobile.data.localruntime.NpuRuntimeLibraries
 import dev.chungjungsoo.gptmobile.data.repository.LocalModelRepository
 import dev.chungjungsoo.gptmobile.data.repository.SecretMigrationError
 import dev.chungjungsoo.gptmobile.data.repository.SettingRepository
@@ -53,6 +55,11 @@ class GPTMobileApp :
         super.onCreate()
         registerActivityLifecycleCallbacks(AppForegroundTracker)
         StartupRecoveryGate.start(applicationScope) {
+            runCatching {
+                NpuRuntimeLibraries(this@GPTMobileApp).removeObsoleteDispatch(Build.SOC_MODEL.orEmpty())
+            }.onFailure { error ->
+                Log.w(TAG, "Unable to clean retired NPU dispatch files.", error)
+            }
             val startup = startupDependencies()
             startup.pendingLocalPlatformActivator().start()
             secretMigrationErrors = runStartupMaintenance(
