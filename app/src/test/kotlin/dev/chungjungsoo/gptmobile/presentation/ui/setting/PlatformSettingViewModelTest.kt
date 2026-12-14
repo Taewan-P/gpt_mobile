@@ -501,7 +501,8 @@ class PlatformSettingViewModelTest {
 
         val npu = viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }
         assertTrue(npu.enabled)
-        refreshGate.complete(cachedEntries)
+        refreshGate.complete(emptyList())
+        assertFalse(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
     }
 
     @Test
