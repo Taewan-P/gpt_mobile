@@ -6,7 +6,18 @@ Run `python3 scripts/prepare_npu_runtime.py` with Python 3.12+ and NDK r28c (28.
 
 The Gradle build checks that only the Tensor dispatch is staged and verifies its SHA-256. A successful build does not establish NPU execution on a device; compatible firmware and models are still required.
 
-For local Android Studio debugging without Tensor NPU acceleration, put your installed NDK version in `local-debug-ndk-version.txt` at the project root and sync Gradle. When `third_party/npu/jni/arm64-v8a/libnpu_dispatch_google_tensor.so` is not staged, debug builds can assemble without running the native preparation script, and CPU and GPU inference remain available. If the Tensor dispatch library is already staged on disk, debug builds still verify and package it even when `local-debug-ndk-version.txt` is present. Remove the file to return to the pinned build configuration.
+## Android Studio debug builds
+
+Debug and release APKs both require the Tensor dispatch. `local-debug-ndk-version.txt` only selects the installed NDK. A missing or invalid library fails the build. Prefer staging from source on Linux x86_64 with the pinned toolchain above.
+
+For local debugging on macOS, where the native build can produce a different digest, download and unpack the project's [debug APK from GitHub Actions](https://github.com/Taewan-P/gpt_mobile/actions/runs/49310810758/artifacts/16764601419). From the repository root, run the following once, then sync Gradle and run the app normally.
+
+```sh
+mkdir -p third_party/npu/cache/debug-jni/arm64-v8a
+unzip -p /path/to/app-debug.apk lib/arm64-v8a/libnpu_dispatch_google_tensor.so > third_party/npu/cache/debug-jni/arm64-v8a/libnpu_dispatch_google_tensor.so
+```
+
+Gradle verifies the packaged library against `debug-apk-sha256.json` (from PR #378, GitHub Actions artifact 16764601419). It is used only for debug builds when the source-built library is absent. Release builds always require the original `native-sha256.json` check. Review both hashes when updating LiteRT or the build toolchain.
 
 The License screen credits LiteRT, Abseil C++, and FlatBuffers separately.
 `notices/npu-licenses/` retains the upstream LICENSE files for the LiteRT
