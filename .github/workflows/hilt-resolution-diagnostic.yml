@@ -1,0 +1,34 @@
+name: Hilt resolution diagnostic
+on:
+  push:
+    branches: [codex/fix-fdroid-hilt]
+permissions:
+  contents: read
+env:
+  JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17.0.21+100000002'
+      - name: Resolve plugins as in F-Droid's clean
+        working-directory: app
+        run: |
+          export GRADLE_USER_HOME="$(mktemp -d)"
+          ../gradlew clean --no-daemon --no-build-cache --console plain --info
+      - name: Check Maven Central responses
+        if: always()
+        run: |
+          for host in repo.maven.apache.org repo1.maven.org; do
+            for ext in pom jar; do
+              path="com/google/dagger/hilt-android-gradle-plugin/2.60.1/hilt-android-gradle-plugin-2.60.1.$ext"
+              curl --silent --show-error --location --max-time 15 --output /dev/null --write-out '%{http_code} %{url_effective}\n' "https://$host/maven2/$path"
+            done
+          done
