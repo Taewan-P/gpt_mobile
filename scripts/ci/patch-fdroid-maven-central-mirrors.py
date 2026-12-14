@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Allow Google's Maven Central mirrors in a pinned fdroidserver 2.4.6 install.
 
-fdroidserver 2.4.6 (PyPI) rejects unknown maven { url = ... } hosts during source
-scans. Google's Maven Central mirrors were added upstream in fdroidserver !1880
-but are not in the 2.4.6 release yet. This project declares that mirror in
-settings.gradle.kts so Gradle can resolve deterministically on GitHub-hosted
-runners that get HTTP 429 from repo.maven.apache.org.
+CI-only. Real F-Droid build servers do not run this script.
 
-Patch the installed scanner's allowlist to match upstream master. Idempotent.
+fdroidserver 2.4.6 (PyPI, 2026-11-25) rejects unknown maven { url = ... } hosts.
+Upstream master allowlists Google's Maven Central mirrors (!1880, merged
+2026-12-09). This project's settings.gradle.kts declares that mirror so Gradle
+avoids HTTP 429 from repo.maven.apache.org on GitHub-hosted runners.
+
+Patch the installed 2.4.6 scanner allowlist to match master. Idempotent. Remove
+once CI pins an fdroidserver release that includes !1880.
 """
 
 from __future__ import annotations

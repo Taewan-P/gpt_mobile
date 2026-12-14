@@ -37,3 +37,4 @@ app/build/**
 # Fetched NPU native runtimes. See scripts/prepare_npu_runtime.py
 /third_party/npu/jni/
 /third_party/npu/cache/
+__pycache__/

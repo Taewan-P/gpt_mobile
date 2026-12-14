@@ -35,6 +35,14 @@ jobs:
         with:
           packages: platform-tools
 
+      - name: Install pinned Android build packages
+        env:
+          ANDROID_BUILD_TOOLS: "37.0.0"
+          ANDROID_NDK: "28.2.13676358"
+          # setup-python is later; keep empty here for sdkmanager/java.
+          LD_LIBRARY_PATH: ""
+        run: bash scripts/ci/install-android-build-packages.sh
+
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -47,4 +55,7 @@ jobs:
         env:
           # setup-python exports a library path that can interfere with Java.
           LD_LIBRARY_PATH: ""
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          test -s "$ANDROID_NDK_HOME/source.properties"
+          ./gradlew :app:testDebugUnitTest :app:lintDebug

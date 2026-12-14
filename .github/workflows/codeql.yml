@@ -64,6 +64,26 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+    - name: Set up JDK
+      if: matrix.build-mode == 'manual'
+      uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - name: Set up Android SDK
+      if: matrix.build-mode == 'manual'
+      uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      with:
+        packages: platform-tools
+
+    - name: Install pinned Android build packages
+      if: matrix.build-mode == 'manual'
+      env:
+        ANDROID_BUILD_TOOLS: "37.0.0"
+        ANDROID_NDK: "28.2.13676358"
+      run: bash scripts/ci/install-android-build-packages.sh
+
     # Initializes the CodeQL tools for scanning.
     - name: Initialize CodeQL
       uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -85,7 +105,10 @@ jobs:
     # 📚 See https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
     - if: matrix.build-mode == 'manual'
       name: Compile Kotlin
-      run: ./gradlew :app:compileDebugKotlin
+      run: |
+        export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+        test -s "$ANDROID_NDK_HOME/source.properties"
+        ./gradlew :app:compileDebugKotlin
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

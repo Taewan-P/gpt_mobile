@@ -51,7 +51,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install pinned Android build packages
-        run: sdkmanager "platforms;android-35" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
+        env:
+          ANDROID_BUILD_TOOLS: "37.0.0"
+          ANDROID_NDK: "28.2.13676358"
+        run: bash scripts/ci/install-android-build-packages.sh
 
       - name: Set reproducible build timestamp
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"

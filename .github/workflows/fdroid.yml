@@ -62,9 +62,7 @@ jobs:
       - name: Install build SDK and NDK
         env:
           LD_LIBRARY_PATH: ""
-        run: |
-          sdkmanager "platforms;android-35" "platforms;android-37.0" \
-            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK"
+        run: bash scripts/ci/install-android-build-packages.sh
 
       - name: Install F-Droid tools
         if: matrix.kind == 'fdroid'
