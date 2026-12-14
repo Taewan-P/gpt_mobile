@@ -47,11 +47,16 @@ jobs:
       - name: Set reproducible build timestamp
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
 
-      - name: Prepare NPU libraries
+      - name: Prefetch native inputs and build using the offline path
         env:
           JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
           LD_LIBRARY_PATH: ""
-        run: ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358" python3 scripts/prepare_npu_runtime.py
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          export NPU_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/gptmobile-native.XXXXXX")"
+          python3 scripts/prepare_npu_runtime.py --fetch-only
+          python3 scripts/prepare_npu_runtime.py --offline
+          git diff --exit-code -- third_party/npu/native-sha256.json
 
       - name: Build Unsigned Release APK and App Bundle
         env:

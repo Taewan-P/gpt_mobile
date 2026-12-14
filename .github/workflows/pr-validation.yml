@@ -44,4 +44,7 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests
 
       - name: Validate
+        env:
+          # setup-python exports a library path that can interfere with Java.
+          LD_LIBRARY_PATH: ""
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug
