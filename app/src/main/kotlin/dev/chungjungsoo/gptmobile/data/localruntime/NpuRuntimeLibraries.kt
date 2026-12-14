@@ -11,7 +11,7 @@ class NpuRuntimeLibraries(
     private val nativeLibraryDir: File,
     private val dispatchRoot: File
 ) {
-    constructor(context: Context) : this(File(context.applicationInfo.nativeLibraryDir), File(context.noBackupFilesDir, "npu-dispatch"))
+    constructor(context: Context) : this(File(context.applicationInfo.nativeLibraryDir.orEmpty()), File(context.noBackupFilesDir, "npu-dispatch"))
 
     fun isAvailable(deviceSocModel: String): Boolean = runCatching {
         resolve(deviceSocModel) != null && isArm64Elf(File(nativeLibraryDir, PACKAGED_GOOGLE_TENSOR))
@@ -72,12 +72,13 @@ class NpuRuntimeLibraries(
 
         internal fun supportsSoc(soc: String): Boolean = resolve(soc) != null
 
-        private fun resolve(soc: String): String? = when (val key = normalize(soc)) {
-            "tensor g5", "tensor g6" -> key.replace(' ', '_')
+        private fun resolve(soc: String): String? = when (DeviceSocResolver.canonicalTensorSocOrNull(soc)) {
+            DeviceSocResolver.TENSOR_G5 -> "tensor_g5"
+            DeviceSocResolver.TENSOR_G6 -> "tensor_g6"
             else -> null
         }
 
-        internal fun normalize(value: String): String = value.trim().lowercase().replace('_', ' ').replace(Regex("\\s+"), " ")
+        internal fun normalize(value: String): String = DeviceSocResolver.normalizeRaw(value)
 
         private fun isArm64Elf(file: File): Boolean {
             if (!file.isFile || file.length() < 64L) return false

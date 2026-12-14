@@ -1,7 +1,6 @@
 package dev.chungjungsoo.gptmobile.data.localruntime
 
 import android.content.Context
-import android.os.Build
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -33,11 +32,12 @@ import kotlinx.serialization.json.put
 
 /** Production [LocalRuntime] implementation wrapping LiteRT-LM. */
 class LocalRuntimeImpl(
-    private val context: Context
+    private val context: Context,
+    private val deviceSocModel: String = DeviceSocResolver.resolve(context)
 ) : LocalRuntime {
     private val npuLibraries = NpuRuntimeLibraries(context)
 
-    override fun isNpuAvailable(): Boolean = npuLibraries.isAvailable(Build.SOC_MODEL.orEmpty())
+    override fun isNpuAvailable(): Boolean = npuLibraries.isAvailable(deviceSocModel)
 
     private var engine: Engine? = null
     private var conversation: Conversation? = null
@@ -188,7 +188,7 @@ class LocalRuntimeImpl(
 
     private fun backendFor(accelerator: String): Backend = when (LocalAccelerators.normalize(accelerator)) {
         LocalAccelerators.GPU -> Backend.GPU()
-        LocalAccelerators.NPU -> Backend.NPU(nativeLibraryDir = npuLibraries.prepare(Build.SOC_MODEL.orEmpty()))
+        LocalAccelerators.NPU -> Backend.NPU(nativeLibraryDir = npuLibraries.prepare(deviceSocModel))
         LocalAccelerators.CPU -> Backend.CPU()
         else -> error("Resolve Auto before creating a local engine")
     }
@@ -197,7 +197,7 @@ class LocalRuntimeImpl(
         if (!spec.isVisionEnabled) return null
         return when (LocalAccelerators.normalize(spec.accelerator)) {
             LocalAccelerators.CPU -> Backend.CPU()
-            LocalAccelerators.NPU -> Backend.NPU(nativeLibraryDir = npuLibraries.prepare(Build.SOC_MODEL.orEmpty()))
+            LocalAccelerators.NPU -> Backend.NPU(nativeLibraryDir = npuLibraries.prepare(deviceSocModel))
             else -> Backend.GPU()
         }
     }
