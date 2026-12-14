@@ -26,7 +26,8 @@ class NpuRuntimeInstrumentedTest {
         assertTrue("The APK must declare optional NPU access", declared != null && declared.flags and 1 == 0)
         val libraries = NpuRuntimeLibraries(context)
         val deviceSocModel = DeviceSocResolver.resolve(context)
-        assumeTrue("This device has no packaged NPU target (soc=$deviceSocModel, raw=${Build.SOC_MODEL})", libraries.isAvailable(deviceSocModel))
+        assumeTrue("Unsupported SoC: $deviceSocModel", NpuRuntimeLibraries.supportsSoc(deviceSocModel))
+        assertTrue("Missing Tensor dispatch for $deviceSocModel (raw=${Build.SOC_MODEL})", libraries.isAvailable(deviceSocModel))
         val directory = File(libraries.prepare(deviceSocModel))
         val dispatch = directory.listFiles().orEmpty().filter { it.name.startsWith("libLiteRtDispatch") }
         assertEquals(1, dispatch.size)
@@ -95,6 +96,13 @@ class NpuRuntimeInstrumentedTest {
         }
         val used = mutableListOf<String>()
         val realRuntime = LocalRuntimeImpl(context)
+        val npuOption = LocalAccelerators.preferenceChoices(
+            entry.supportedAccelerators,
+            entry.socToModelFiles,
+            deviceSocModel,
+            realRuntime.isNpuAvailable()
+        ).single { it.accelerator == LocalAccelerators.NPU }
+        assertTrue("NPU disabled in accelerator settings: $npuOption", npuOption.enabled)
         val runtime = LocalEngineHolder(object : LocalRuntime by realRuntime {
             override suspend fun loadEngine(spec: LocalEngineSpec) {
                 used += spec.accelerator
