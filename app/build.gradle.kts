@@ -19,9 +19,13 @@ plugins {
     kotlin(libs.plugins.kotlin.serialization.get().pluginId).version(libs.versions.kotlin)
 }
 
+val npuExpectedNames = setOf("libnpu_dispatch_google_tensor.so")
+val npuRoot = rootProject.file("third_party/npu")
+
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
     compileSdk = 37
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "dev.chungjungsoo.gptmobile"
@@ -96,8 +100,8 @@ extensions.configure<ApplicationExtension> {
             }
         }
     }
-    sourceSets.getByName("main").jniLibs.srcDir(rootProject.file("third_party/npu/jni"))
-    sourceSets.getByName("main").assets.srcDir(rootProject.file("third_party/npu/notices"))
+    sourceSets.getByName("main").jniLibs.srcDir(npuRoot.resolve("jni"))
+    sourceSets.getByName("main").assets.srcDir(npuRoot.resolve("notices"))
 }
 
 extensions.configure<ApplicationAndroidComponentsExtension> {
@@ -190,6 +194,8 @@ dependencies {
 }
 
 aboutLibraries {
+    // Do not let live GitHub license/funding lookups change the APK between builders.
+    offlineMode.set(true)
     // Remove the "generated" timestamp to allow for reproducible builds
     export {
         excludeFields.add("generated")
@@ -204,12 +210,14 @@ tasks.configureEach {
 }
 
 val verifyNpuLibraries by tasks.registering {
-    val npuDirectory = rootProject.file("third_party/npu/jni/arm64-v8a")
-    val checksumManifest = rootProject.file("third_party/npu/native-sha256.json")
+    val jniRoot = npuRoot.resolve("jni")
+    val npuDirectory = jniRoot.resolve("arm64-v8a")
+    val checksumManifest = npuRoot.resolve("native-sha256.json")
     doLast {
         check(checksumManifest.isFile) { "NPU checksum manifest is missing." }
         val checksums = groovy.json.JsonSlurper().parse(checksumManifest) as? Map<*, *>
-        check(!checksums.isNullOrEmpty()) { "NPU checksum manifest is empty." }
+        check(checksums?.keys == npuExpectedNames) { "Unexpected NPU checksum manifest: only the Tensor dispatch is supported." }
+        checkNotNull(checksums)
         checksums.forEach { (rawName, rawExpected) ->
             val name = rawName.toString()
             check(name == File(name).name) { "Invalid NPU library name: $name" }
@@ -228,6 +236,14 @@ val verifyNpuLibraries by tasks.registering {
             }
             val actual = HexFormat.of().formatHex(digest.digest())
             check(actual == rawExpected.toString()) { "NPU library $name failed SHA-256 verification." }
+        }
+        val expected = checksums.keys.map { "arm64-v8a/$it" }.toSet()
+        val actual = jniRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "so" }
+            .map { it.relativeTo(jniRoot).invariantSeparatorsPath }
+            .toSet()
+        check(actual == expected) {
+            "Unexpected NPU libraries: ${actual - expected}. Run python3 scripts/prepare_npu_runtime.py again."
         }
     }
 }

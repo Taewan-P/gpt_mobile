@@ -35,5 +35,8 @@ jobs:
         with:
           packages: platform-tools
 
+      - name: Test NPU APK staging
+        run: python3 -m unittest discover -s scripts/tests
+
       - name: Validate
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug

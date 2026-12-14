@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Build dispatch libraries from the exact LiteRT revision used by LiteRT-LM 0.17.0.
 set -euo pipefail
-: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to NDK r28b or newer}"
-: "${LITERT_QAIRT_SDK:?Set LITERT_QAIRT_SDK to QAIRT 2.47.0.260601 (include/QNN required)}"
-: "${LITERT_NEURO_PILOT_SDK:?Set LITERT_NEURO_PILOT_SDK to the NeuroPilot SDK used by LiteRT}"
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to NDK r28c}"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cache="$repo/third_party/npu/cache"
 ref=9fe5be45564c868408e6514c8aabb83e211a0911
@@ -47,9 +45,7 @@ fi
 "${BAZEL:-bazel}" build --config=android_arm64 --jobs=6 \
     --repo_env=BAZEL_USE_CPP_ONLY_TOOLCHAIN="${BAZEL_USE_CPP_ONLY_TOOLCHAIN:-0}" \
     "${host_toolchain_args[@]}" \
-    //litert/vendors/google_tensor/dispatch:dispatch_api_so \
-    //litert/vendors/mediatek/dispatch:dispatch_api_so \
-    //litert/vendors/qualcomm/dispatch:dispatch_api_so
+    //litert/vendors/google_tensor/dispatch:dispatch_api_so
 python3 "$repo/scripts/stage_npu_libraries.py" "$PWD/bazel-bin/litert/vendors"
+mkdir -p "$repo/third_party/npu/notices/npu-licenses"
 cp LICENSE "$repo/third_party/npu/notices/npu-licenses/LiteRT-LICENSE"
-cp "$LITERT_NEURO_PILOT_SDK/LICENSE AGREEMENT.pdf" "$repo/third_party/npu/notices/npu-licenses/MediaTek-LICENSE.pdf"

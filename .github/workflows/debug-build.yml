@@ -49,8 +49,8 @@ jobs:
 
       - name: Prepare NPU libraries
         run: |
-          sdkmanager "ndk;28.1.13356709" "platforms;android-35"
-          python3 scripts/prepare_npu_runtime.py
+          sdkmanager "ndk;28.2.13676358" "platforms;android-35"
+          ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358" python3 scripts/prepare_npu_runtime.py
 
       - name: Build debug APK
         env:

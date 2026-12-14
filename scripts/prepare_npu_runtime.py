@@ -1,15 +1,14 @@
 """Fetch pinned native build inputs, then build and stage all supported NPU vendors."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
-import tarfile
 import time
 import urllib.error
 import urllib.request
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "third_party/npu/cache"
@@ -52,11 +51,18 @@ def fetch(name, url, digest):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args()
     env = os.environ.copy()
     sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
-    ndk = Path(env.get("ANDROID_NDK_HOME", str(Path(sdk or "") / "ndk/28.1.13356709")))
-    if not (ndk / "source.properties").exists():
-        raise SystemExit('Install NDK r28b: sdkmanager "ndk;28.1.13356709", or set ANDROID_NDK_HOME')
+    ndk = Path(env.get("ANDROID_NDK_HOME", str(Path(sdk or "") / "ndk/28.2.13676358")))
+    revision_file = ndk / "source.properties"
+    if not revision_file.is_file() or not any(
+        line.partition("=")[0].strip() == "Pkg.Revision"
+        and line.partition("=")[2].strip() == "28.2.13676358"
+        for line in revision_file.read_text().splitlines()
+    ):
+        raise SystemExit('Install NDK r28c: sdkmanager "ndk;28.2.13676358" (and use it as ANDROID_NDK_HOME)')
     env["ANDROID_NDK_HOME"] = str(ndk.resolve())
     host = (platform.system(), platform.machine())
     bazel_files = {
@@ -71,19 +77,8 @@ def main():
         binary = fetch(name, "https://github.com/bazelbuild/bazel/releases/download/7.7.0/" + name, digest)
         binary.chmod(0o755)
         env["BAZEL"] = str(binary)
-    if "LITERT_QAIRT_SDK" not in env:
-        archive = fetch("qairt-2.47.zip", "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.47.0.260601/v2.47.0.260601.zip", "d3497e110eae82c35a9152a93c0a18bbede402aaf9faa7a97c8079eb0f522b01")
-        prefix = "qairt/2.47.0.260601/"
-        with zipfile.ZipFile(archive) as z:
-            for name in z.namelist():
-                if name.startswith(prefix + "include/"):
-                    z.extract(name, CACHE)
-        env["LITERT_QAIRT_SDK"] = str(CACHE / prefix)
-    if "LITERT_NEURO_PILOT_SDK" not in env:
-        archive = fetch("neuropilot.tar.gz", "https://s3.ap-southeast-1.amazonaws.com/mediatek.neuropilot.com/66f2c33a-2005-4f0b-afef-2053c8654e4f.gz", "f69434d45856964627c750e716b835988a1f07511b6196d7f070fdde26027994")
-        with tarfile.open(archive) as tar:
-            tar.extractall(CACHE, filter="data")
-        env["LITERT_NEURO_PILOT_SDK"] = str(CACHE / "neuro_pilot")
+    env.pop("LITERT_QAIRT_SDK", None)
+    env.pop("LITERT_NEURO_PILOT_SDK", None)
     subprocess.run([str(ROOT / "scripts/build_npu_dispatch.sh")], env=env, check=True)
 
 
