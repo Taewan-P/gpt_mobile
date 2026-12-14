@@ -85,7 +85,13 @@ class WebSearchTool(
             val response = networkClient().post(config.endpointUrl) {
                 when (config.provider) {
                     WebSearchProvider.EXA -> header("x-api-key", config.bearerToken)
-                    WebSearchProvider.FIRECRAWL, WebSearchProvider.PERPLEXITY -> bearerAuth(config.bearerToken)
+                    WebSearchProvider.FIRECRAWL -> bearerAuth(config.bearerToken)
+                    WebSearchProvider.PERPLEXITY -> {
+                        bearerAuth(config.bearerToken)
+                        if (config.endpointUrl.startsWith("https://api.perplexity.ai/", ignoreCase = true)) {
+                            header("X-Pplx-Integration", "gpt-mobile")
+                        }
+                    }
                 }
                 setBody(payload(request))
             }
