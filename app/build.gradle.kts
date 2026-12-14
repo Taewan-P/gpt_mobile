@@ -23,6 +23,8 @@ val npuExpectedNames = setOf("libnpu_dispatch_google_tensor.so")
 val npuRoot = rootProject.file("third_party/npu")
 val localDebugNdkVersion = providers.fileContents(rootProject.layout.projectDirectory.file("local-debug-ndk-version.txt"))
     .asText.orNull?.trim()?.takeIf { it.isNotEmpty() }
+val hasStagedNpuLibraries = npuExpectedNames.all { npuRoot.resolve("jni/arm64-v8a/$it").isFile }
+val skipDebugNpuPackaging = localDebugNdkVersion != null && !hasStagedNpuLibraries
 
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
@@ -104,7 +106,7 @@ extensions.configure<ApplicationExtension> {
             }
         }
     }
-    val npuSourceSet = if (localDebugNdkVersion == null) "main" else "release"
+    val npuSourceSet = if (skipDebugNpuPackaging) "release" else "main"
     sourceSets.getByName(npuSourceSet).jniLibs.srcDir(npuRoot.resolve("jni"))
     sourceSets.getByName("main").assets.srcDir(npuRoot.resolve("notices"))
 }
@@ -256,6 +258,6 @@ val verifyNpuLibraries by tasks.registering {
     }
 }
 tasks.configureEach {
-    if (name == "mergeDebugNativeLibs" && localDebugNdkVersion != null) return@configureEach
+    if (name == "mergeDebugNativeLibs" && skipDebugNpuPackaging) return@configureEach
     if (name.startsWith("merge") && name.endsWith("NativeLibs")) dependsOn(verifyNpuLibraries)
 }
