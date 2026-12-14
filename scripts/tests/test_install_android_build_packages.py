@@ -34,6 +34,8 @@ class InstallAndroidBuildPackagesTest(unittest.TestCase):
                     "ANDROID_SDK_ROOT": str(sdk),
                     "ANDROID_HOME": str(sdk),
                     "SDKMANAGER": str(sdkmanager),
+                    # GitHub-hosted runners export ANDROID_NDK as a path.
+                    "ANDROID_NDK": "/usr/local/lib/android/sdk/ndk/27.3.13750724",
                     "ANDROID_NDK_URL": fake_ndk.as_uri(),
                     "ANDROID_NDK_SHA1": "deadbeef",
                     "ANDROID_NDK_BYTES": str(fake_ndk.stat().st_size),
@@ -86,6 +88,8 @@ class InstallAndroidBuildPackagesTest(unittest.TestCase):
                     "ANDROID_SDK_ROOT": str(sdk),
                     "ANDROID_HOME": str(sdk),
                     "SDKMANAGER": str(sdkmanager),
+                    # GitHub-hosted runners export ANDROID_NDK as a path.
+                    "ANDROID_NDK": "/usr/local/lib/android/sdk/ndk/27.3.13750724",
                     "ANDROID_NDK_URL": archive.as_uri(),
                     "ANDROID_NDK_SHA1": digest,
                     "ANDROID_NDK_BYTES": str(archive.stat().st_size),

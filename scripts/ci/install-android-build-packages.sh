@@ -8,7 +8,10 @@ set -euo pipefail
 
 sdk_root=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Set ANDROID_SDK_ROOT or ANDROID_HOME}}
 build_tools=${ANDROID_BUILD_TOOLS:-37.0.0}
-ndk_revision=${ANDROID_NDK:-28.2.13676358}
+# GitHub-hosted runners export ANDROID_NDK as the preinstalled NDK path
+# (/usr/local/lib/android/sdk/ndk/27.3.13750724). The revision, URL, size, and
+# SHA-1 below are one pinned tuple for NDK r28c.
+ndk_revision=28.2.13676358
 ndk_url=${ANDROID_NDK_URL:-https://dl.google.com/android/repository/android-ndk-r28c-linux.zip}
 # Official values from https://dl.google.com/android/repository/repository2-3.xml
 # (remotePackage path="ndk;28.2.13676358", host-os linux) and the NDK wiki.
@@ -73,9 +76,15 @@ if (( ${#extracted_dirs[@]} != 1 )); then
     exit 1
 fi
 extracted=${extracted_dirs[0]}
-test -s "$extracted/source.properties"
-grep -Eq "^Pkg\\.Revision[[:space:]]*=[[:space:]]*${ndk_revision//./\\.}[[:space:]]*$" \
-    "$extracted/source.properties"
+if [[ ! -s "$extracted/source.properties" ]]; then
+    echo "NDK zip is missing source.properties" >&2
+    exit 1
+fi
+if ! grep -Eq "^Pkg\\.Revision[[:space:]]*=[[:space:]]*${ndk_revision//./\\.}[[:space:]]*$" \
+    "$extracted/source.properties"; then
+    echo "NDK zip revision does not match $ndk_revision" >&2
+    exit 1
+fi
 
 rm -rf -- "$ndk_home"
 mv -T -- "$extracted" "$ndk_home"

@@ -89,7 +89,7 @@ jobs:
           LD_LIBRARY_PATH: ""
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK"
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           export NPU_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/gptmobile-native.XXXXXX")"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           python3 scripts/ci/fdroid-audit.py source .
