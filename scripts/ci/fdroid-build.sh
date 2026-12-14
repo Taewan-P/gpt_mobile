@@ -46,7 +46,8 @@ export GRADLE_USER_HOME="$work/gradle-home"
 (cd "$source_dir" && ./gradlew --version)
 mapfile -t gradles < <(find "$GRADLE_USER_HOME/wrapper/dists" -path '*/bin/gradle' -type f)
 test "${#gradles[@]}" -eq 1
-printf '#!/usr/bin/env bash\nexec %q --no-daemon --no-build-cache --console plain "$@"\n' "${gradles[0]}" > "$work/gradle"
+printf '#!/usr/bin/env bash\nexec bash %q %q "$@"\n' \
+    "$source_dir/scripts/ci/fdroid-gradle-retry.sh" "${gradles[0]}" > "$work/gradle"
 chmod +x "$work/gradle"
 
 cd "$work"

@@ -5,6 +5,10 @@ source and APK scans run in one job; the standard unsigned release APK builds
 on a separate runner in parallel. Both use the workflow's exact commit (the
 test merge commit for pull requests) and the same Android NDK r28c. Neither
 build uses an APK or build-output cache.
+The clean F-Droid job retries only its Gradle invocation for known Hilt plugin
+resolution failures or transient Maven Central HTTP errors. Retries keep the
+same checkout, dependencies and temporary Gradle home; persistent errors fail
+the job. Neither the source scan nor the signature verification is skipped.
 
 The CI recipe in `scripts/ci/fdroid-build.sh` follows the F-Droid recipe for this
 app: Gradle release build from `app`, with the pinned Tensor native build in
