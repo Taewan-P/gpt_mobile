@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "third_party/npu"
 PACKAGED_DISPATCH = "libnpu_dispatch_google_tensor.so"
+PACKAGED_NOTICES = {"LiteRT-LICENSE", "ABSEIL-LICENSE", "FLATBUFFERS-LICENSE"}
 
 
 def verify_digest(path: Path, expected: str):
@@ -53,7 +54,7 @@ def stage(vendors: Path):
     notices = BASE / "notices/npu-licenses"
     if notices.is_dir():
         for old in notices.iterdir():
-            if old.is_file() and old.name != "LiteRT-LICENSE":
+            if old.is_file() and old.name not in PACKAGED_NOTICES:
                 old.unlink()
     print(f"Staged verified {library.name}")
 

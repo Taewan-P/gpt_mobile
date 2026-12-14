@@ -29,7 +29,9 @@ class StageNpuLibrariesTest(unittest.TestCase):
             notices.mkdir(parents=True)
             (notices / "qualcomm-NOTICE.txt").write_text("stale")
             (notices / "MediaTek-LICENSE.pdf").write_bytes(b"stale")
-            (notices / "LiteRT-LICENSE").write_text("keep")
+            retained_notices = {"LiteRT-LICENSE", "ABSEIL-LICENSE", "FLATBUFFERS-LICENSE"}
+            for name in retained_notices:
+                (notices / name).write_text(f"keep {name}")
             (native / "libnpu_dispatch_mediatek.so").write_bytes(b"stale")
             expected = {}
             for vendor, name in (("google_tensor", "GoogleTensor"),):
@@ -55,7 +57,9 @@ class StageNpuLibrariesTest(unittest.TestCase):
             self.assertEqual({p.name for p in native.iterdir()}, set(expected))
             self.assertEqual(manifest.read_text(), manifest_contents)
             self.assertFalse((foreign_abi / "libunexpected.so").exists())
-            self.assertEqual({p.name for p in notices.iterdir()}, {"LiteRT-LICENSE"})
+            self.assertEqual({p.name for p in notices.iterdir()}, retained_notices)
+            for name in retained_notices:
+                self.assertEqual((notices / name).read_text(), f"keep {name}")
 
 
     def test_invalid_source_is_not_staged_or_blessed(self):
