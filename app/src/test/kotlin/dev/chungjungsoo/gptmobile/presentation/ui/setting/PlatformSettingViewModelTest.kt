@@ -501,8 +501,40 @@ class PlatformSettingViewModelTest {
 
         val npu = viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }
         assertTrue(npu.enabled)
+        refreshGate.complete(cachedEntries)
+        assertTrue(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+    }
+
+    @Test
+    fun `empty remote catalog refresh replaces seeded cached entries`() = runTest {
+        val cachedEntries = listOf(
+            catalogEntry(
+                id = "gemma-4-e2b-it",
+                supportedAccelerators = listOf("npu", "gpu", "cpu"),
+                socToModelFiles = mapOf("Tensor G6" to SocVariant(modelFile = "gemma4-g6.litertlm"))
+            )
+        )
+        val refreshGate = kotlinx.coroutines.CompletableDeferred<List<CatalogEntry>>()
+        val viewModel = localSettingsViewModel(
+            settings = FakeSettingRepository(localPlatform(model = "gemma-4-e2b-it")),
+            catalog = object : ModelCatalogRepository {
+                override suspend fun getCachedVisibleEntries(): List<CatalogEntry> = cachedEntries
+                override suspend fun getVisibleEntries(): List<CatalogEntry> = refreshGate.await()
+            },
+            localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = true },
+            deviceSocModel = "Tensor G6"
+        )
+
+        assertTrue(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+
         refreshGate.complete(emptyList())
-        assertFalse(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+
+        val refreshed = viewModel.acceleratorOptions.value
+        assertTrue(refreshed.none { it.enabled })
+        assertEquals(
+            AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD,
+            refreshed.single { it.accelerator == LocalAccelerators.NPU }.unavailableReason
+        )
     }
 
     @Test

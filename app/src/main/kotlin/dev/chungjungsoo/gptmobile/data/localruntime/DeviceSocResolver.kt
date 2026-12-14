@@ -40,7 +40,16 @@ object DeviceSocResolver {
 
     private val TENSOR_GENERATION_REGEX = Regex("\\btensor\\s*g([0-9]+)\\b")
     private val PIXEL_MODEL_GENERATION_REGEX = Regex("\\bpixel\\s+(10|11)(a)?\\b")
-    private val KNOWN_NON_TENSOR_SOC_REGEX = Regex("^(sm[0-9]+|mt[0-9]+|exynos|snapdragon|dimensity|kirin|unisoc)\\b")
+    private val KNOWN_NON_TENSOR_SOC_REGEX = Regex(
+        "\\b(" +
+            "qualcomm|snapdragon|qcom|sm[0-9]+[a-z0-9]*|qcs[0-9]+[a-z0-9]*|sdm[0-9]+[a-z0-9]*|msm[0-9]+[a-z0-9]*|" +
+            "samsung|exynos|s5e[0-9]+[a-z0-9]*|" +
+            "mediatek|dimensity|helio|mt[0-9]+[a-z0-9]*|" +
+            "kirin|hisilicon|unisoc|spreadtrum|tiger|sc[0-9]+[a-z0-9]*|" +
+            "tegra|apple" +
+            ")\\b"
+    )
+    private val TENSOR_AMBIGUOUS_CODENAME_REGEX = Regex("^(gs[56][0-9]*|google\\s+tensor|tensor)$")
     private val PIXEL_BOARD_SOC_MAP = mapOf(
         "laguna" to TENSOR_G5,
         "malibu" to TENSOR_G6
@@ -60,11 +69,15 @@ object DeviceSocResolver {
         deviceModel: String = "",
         hasSystemFeature: (String) -> Boolean = { false }
     ): String {
-        canonicalTensorSocOrNull(rawSocModel)?.let { return it }
-
         val trimmed = rawSocModel.trim()
         val normalizedRaw = normalizeRaw(trimmed)
-        if (explicitOtherTensorGeneration(normalizedRaw) || isKnownNonTensorSoc(normalizedRaw)) {
+        if (isKnownNonTensorSoc(normalizedRaw)) {
+            return trimmed
+        }
+
+        canonicalTensorSocOrNull(trimmed)?.let { return it }
+
+        if (explicitOtherTensorGeneration(normalizedRaw) || !isAmbiguousOrTensorPlatformSoc(normalizedRaw)) {
             return trimmed
         }
 
@@ -72,9 +85,7 @@ object DeviceSocResolver {
 
         if (!hasAnyPixelExperienceFeature(hasSystemFeature)) {
             PIXEL_BOARD_SOC_MAP[normalizedRaw]?.let { return it }
-            if (isAmbiguousOrTensorPlatformSoc(normalizedRaw)) {
-                resolveFromPixelModel(deviceModel)?.let { return it }
-            }
+            resolveFromPixelModel(deviceModel)?.let { return it }
         }
 
         return trimmed
@@ -100,10 +111,8 @@ object DeviceSocResolver {
     private fun isAmbiguousOrTensorPlatformSoc(normalizedRaw: String): Boolean =
         normalizedRaw.isEmpty() ||
             normalizedRaw == "unknown" ||
-            normalizedRaw.startsWith("gs") ||
-            normalizedRaw.contains("tensor") ||
-            normalizedRaw.contains("google") ||
-            normalizedRaw in PIXEL_BOARD_SOC_MAP
+            normalizedRaw in PIXEL_BOARD_SOC_MAP ||
+            TENSOR_AMBIGUOUS_CODENAME_REGEX.matches(normalizedRaw)
 
     private fun hasAnyPixelExperienceFeature(hasSystemFeature: (String) -> Boolean): Boolean =
         ALL_PIXEL_EXPERIENCE_FEATURES.any(hasSystemFeature)

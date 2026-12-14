@@ -160,18 +160,94 @@ class DeviceSocResolverTest {
     }
 
     @Test
-    fun `never reclassifies known non-Tensor SoCs even when model or features are spoofed`() {
-        val spoofedFeatures = setOf(
+    fun `never reclassifies non-Tensor or concrete third-party SoCs with or without Pixel features`() {
+        val pixel2026Features = setOf(
             DeviceSocResolver.FEATURE_PIXEL_EXPERIENCE,
             DeviceSocResolver.FEATURE_PIXEL_2026_EXPERIENCE
         )
-        for (soc in listOf("SM8750", "MT6991", "Exynos 2500", "Snapdragon 8 Elite")) {
+        val pixel2025Features = setOf(
+            DeviceSocResolver.FEATURE_PIXEL_EXPERIENCE,
+            DeviceSocResolver.FEATURE_PIXEL_2025_EXPERIENCE
+        )
+        val unsupportedSocs = listOf(
+            "SM8750",
+            "Qualcomm SM8750",
+            "Qualcomm Technologies, Inc SM8750",
+            "Qualcomm QCS8550",
+            "QCS8550",
+            "Samsung Exynos 2500",
+            "Exynos 2500",
+            "Samsung s5e9945",
+            "s5e9945",
+            "MT6991",
+            "MT6991Z",
+            "MediaTek Dimensity 9400",
+            "Snapdragon 8 Elite",
+            "Unisoc T820",
+            "HiSilicon Kirin 9010",
+            "Xiaomi XRING O1",
+            "GS401"
+        )
+        for (soc in unsupportedSocs) {
             assertEquals(
+                "Without features: $soc",
+                soc,
+                DeviceSocResolver.resolve(
+                    rawSocModel = soc,
+                    deviceModel = "Pixel 11 Pro"
+                )
+            )
+            assertEquals(
+                "With Pixel 2026 features: $soc",
                 soc,
                 DeviceSocResolver.resolve(
                     rawSocModel = soc,
                     deviceModel = "Pixel 11 Pro",
-                    hasSystemFeature = { it in spoofedFeatures }
+                    hasSystemFeature = { it in pixel2026Features }
+                )
+            )
+            assertEquals(
+                "With Pixel 2025 features: $soc",
+                soc,
+                DeviceSocResolver.resolve(
+                    rawSocModel = soc,
+                    deviceModel = "Pixel 10 Pro",
+                    hasSystemFeature = { it in pixel2025Features }
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `infers Tensor G5 and G6 from Pixel features for ambiguous codenames`() {
+        val pixel2026Features = setOf(
+            DeviceSocResolver.FEATURE_PIXEL_EXPERIENCE,
+            DeviceSocResolver.FEATURE_PIXEL_2026_EXPERIENCE
+        )
+        for (ambiguous in listOf("", "UNKNOWN", "malibu", "GS601", "Google Tensor")) {
+            assertEquals(
+                ambiguous,
+                DeviceSocResolver.TENSOR_G6,
+                DeviceSocResolver.resolve(
+                    rawSocModel = ambiguous,
+                    deviceModel = "grizzly",
+                    hasSystemFeature = { it in pixel2026Features }
+                )
+            )
+        }
+
+        val pixel2025Features = setOf(
+            DeviceSocResolver.FEATURE_PIXEL_EXPERIENCE,
+            DeviceSocResolver.FEATURE_PIXEL_2025_EXPERIENCE
+        )
+        for (ambiguous in listOf("", "UNKNOWN", "laguna", "GS501", "Google Tensor")) {
+            assertEquals(
+                ambiguous,
+                DeviceSocResolver.TENSOR_G5,
+                DeviceSocResolver.resolve(
+                    rawSocModel = ambiguous,
+                    deviceModel = "blazer",
+                    hasSystemFeature = { it in pixel2025Features }
                 )
             )
         }
