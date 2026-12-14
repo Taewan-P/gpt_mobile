@@ -62,7 +62,8 @@ class AddPlatformViewModel @Inject constructor(
             models,
             workInfos,
             models.associate { it.catalogEntryId to localModelRepository.diskPartialBytes(it) },
-            deviceSocModel = deviceSocModel
+            deviceSocModel = deviceSocModel,
+            isNpuAvailable = localRuntime.isNpuAvailable()
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 

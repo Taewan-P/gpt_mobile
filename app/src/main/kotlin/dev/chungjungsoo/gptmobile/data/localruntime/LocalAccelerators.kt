@@ -4,7 +4,8 @@ import dev.chungjungsoo.gptmobile.data.localmodel.SocVariantResolver
 
 enum class AcceleratorUnavailableReason {
     MODEL_HAS_NO_BUILD,
-    DEVICE_NOT_SUPPORTED
+    DEVICE_NOT_SUPPORTED,
+    RUNTIME_NOT_INCLUDED
 }
 
 data class AcceleratorOption(
@@ -124,13 +125,30 @@ object LocalAccelerators {
                 unavailableReason = AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD
             )
         }
-        if (isNpuAvailable == false ||
-            !SocVariantResolver.hasMatchingVariant(socToModelFiles, deviceSocModel)
-        ) {
+        val hasMatchingVariant = SocVariantResolver.hasMatchingVariant(socToModelFiles, deviceSocModel)
+        val deviceSupportsNpu = NpuRuntimeLibraries.supportsSoc(deviceSocModel)
+        if (isNpuAvailable == false) {
+            val reason = when {
+                !deviceSupportsNpu -> AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED
+                !hasMatchingVariant -> AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD
+                else -> AcceleratorUnavailableReason.RUNTIME_NOT_INCLUDED
+            }
             return AcceleratorOption(
                 accelerator = NPU,
                 enabled = false,
-                unavailableReason = AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED
+                unavailableReason = reason
+            )
+        }
+        if (!hasMatchingVariant) {
+            val reason = if (isNpuAvailable == true || deviceSupportsNpu) {
+                AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD
+            } else {
+                AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED
+            }
+            return AcceleratorOption(
+                accelerator = NPU,
+                enabled = false,
+                unavailableReason = reason
             )
         }
         return AcceleratorOption(accelerator = NPU, enabled = true)

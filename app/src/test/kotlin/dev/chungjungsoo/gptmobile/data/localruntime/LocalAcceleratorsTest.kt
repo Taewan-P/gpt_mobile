@@ -251,6 +251,43 @@ class LocalAcceleratorsTest {
         ).single { it.accelerator == LocalAccelerators.NPU }
         assertTrue(npu.enabled)
         assertEquals(null, npu.unavailableReason)
+
+        for (runtimeAvailable in listOf(true, false, null)) {
+            val tensorG6Npu = LocalAccelerators.choices(
+                supported = gemma3.supportedAccelerators,
+                socToModelFiles = gemma3.socToModelFiles,
+                deviceSocModel = "Tensor G6",
+                isNpuAvailable = runtimeAvailable
+            ).single { it.accelerator == LocalAccelerators.NPU }
+            assertFalse(tensorG6Npu.enabled)
+            assertEquals(AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD, tensorG6Npu.unavailableReason)
+        }
+    }
+
+    @Test
+    fun `hosted Gemma-4 enables NPU on Tensor G6 when runtime is present and reports missing runtime otherwise`() {
+        val gemma4 = hostedEntry("gemma-4-e2b-it")
+
+        for (soc in listOf("Tensor G6", "Google Tensor G6")) {
+            val enabled = LocalAccelerators.choices(
+                supported = gemma4.supportedAccelerators,
+                socToModelFiles = gemma4.socToModelFiles,
+                deviceSocModel = soc,
+                isNpuAvailable = true
+            ).single { it.accelerator == LocalAccelerators.NPU }
+            assertTrue(enabled.enabled)
+            assertEquals(null, enabled.unavailableReason)
+            assertFalse(LocalAccelerators.usesNpuUpgradeFallback(LocalAccelerators.NPU, soc))
+        }
+
+        val missingRuntime = LocalAccelerators.choices(
+            supported = gemma4.supportedAccelerators,
+            socToModelFiles = gemma4.socToModelFiles,
+            deviceSocModel = "Tensor G6",
+            isNpuAvailable = false
+        ).single { it.accelerator == LocalAccelerators.NPU }
+        assertFalse(missingRuntime.enabled)
+        assertEquals(AcceleratorUnavailableReason.RUNTIME_NOT_INCLUDED, missingRuntime.unavailableReason)
     }
 
     @Test

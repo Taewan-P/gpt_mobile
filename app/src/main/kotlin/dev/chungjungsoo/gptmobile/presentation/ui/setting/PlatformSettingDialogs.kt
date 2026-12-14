@@ -950,6 +950,8 @@ private fun acceleratorUnavailableReason(option: AcceleratorOption): String? {
     return when (option.unavailableReason) {
         AcceleratorUnavailableReason.DEVICE_NOT_SUPPORTED -> stringResource(R.string.accelerator_unavailable_device_npu)
 
+        AcceleratorUnavailableReason.RUNTIME_NOT_INCLUDED -> stringResource(R.string.accelerator_unavailable_npu_runtime_missing)
+
         AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD -> when (option.accelerator) {
             LocalAccelerators.GPU -> stringResource(R.string.accelerator_unavailable_model_no_gpu_build)
             LocalAccelerators.NPU -> stringResource(R.string.accelerator_unavailable_model_no_npu_build)
