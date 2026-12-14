@@ -481,10 +481,17 @@ fun PlatformSettingScreen(
 
                     SettingsSection(title = stringResource(R.string.runtime)) {
                         if (isLocalPlatform) {
+                            val saved = LocalAccelerators.normalize(platformData.accelerator)
+                            val effective = settingViewModel.effectiveAcceleratorPreference(saved)
+                            val description = if (saved != effective) {
+                                "${acceleratorLabel(effective)}\n${stringResource(R.string.accelerator_unavailable_device_npu)}"
+                            } else {
+                                acceleratorLabel(platformData.accelerator)
+                            }
                             SettingItem(
                                 modifier = Modifier.heightIn(min = 64.dp),
                                 title = stringResource(R.string.accelerator),
-                                description = acceleratorLabel(platformData.accelerator),
+                                description = description,
                                 enabled = platformData.enabled && acceleratorOptions.isNotEmpty(),
                                 onItemClick = settingViewModel::openAcceleratorDialog,
                                 showTrailingIcon = true,
@@ -578,7 +585,12 @@ fun PlatformSettingScreen(
                         )
                         TopKDialog(dialogState, platformData.topK, settingViewModel)
                         MaxTokensDialog(dialogState, platformData.maxTokens, settingViewModel)
-                        AcceleratorDialog(dialogState, platformData.accelerator, acceleratorOptions, settingViewModel)
+                        AcceleratorDialog(
+                            dialogState,
+                            settingViewModel.effectiveAcceleratorPreference(platformData.accelerator),
+                            acceleratorOptions,
+                            settingViewModel
+                        )
                     }
                     TemperatureDialog(dialogState, platformData.temperature, settingViewModel)
                     if (!isLocalPlatform) {

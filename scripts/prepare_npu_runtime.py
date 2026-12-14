@@ -1,11 +1,13 @@
-"""Fetch pinned native build inputs, then build and stage all supported NPU vendors."""
+"""Fetch pinned native build inputs, then build and stage the Tensor dispatch."""
 import argparse
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -14,46 +16,63 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "third_party/npu/cache"
 
 
-def download_with_retry(url, destination):
-    delays = (0, 10, 20, 40, 60, 90)
+LITERT_REF = "9fe5be45564c868408e6514c8aabb83e211a0911"
+LITERT_DIGEST = "5dbb113744e103f899c7b1b7c5479126b36a0b7414c3d971185c1f02041bfa39"
+RETRY_DELAYS = (0, 10, 20, 40, 60, 90)
+
+
+def sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def fetch(name, url, digest, *, cache=None, offline=False):
+    cache = CACHE if cache is None else cache
+    target = cache / name
+    if target.is_file() and sha256(target) == digest:
+        return target
+    if offline:
+        raise ValueError(f"Missing or invalid cached {name}; run --fetch-only before --offline")
+    if target.exists() or target.is_symlink():
+        print(f"Discarding invalid cached {name}", flush=True)
+        target.unlink(missing_ok=True)
+    cache.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "gpt-mobile-npu-build"})
-    for attempt, delay in enumerate(delays, start=1):
+    for attempt, delay in enumerate(RETRY_DELAYS, start=1):
         if delay:
             time.sleep(delay)
+        # Unique temporary paths prevent two downloads sharing a partial file.
+        with tempfile.NamedTemporaryFile(dir=cache, prefix=f".{name}.", suffix=".part", delete=False) as output:
+            partial = Path(output.name)
         try:
-            with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
+            with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
                 shutil.copyfileobj(response, output)
-            return
+            actual = sha256(partial)
+            if actual != digest:
+                raise ValueError(f"SHA-256 mismatch for {name}: expected {digest}, got {actual}")
+            partial.replace(target)
+            return target
         except urllib.error.HTTPError as error:
-            retryable = error.code in {429, 500, 502, 503, 504}
-            if not retryable or attempt == len(delays):
+            if error.code not in {429, 500, 502, 503, 504} or attempt == len(RETRY_DELAYS):
                 raise
-            print(f"Download returned HTTP {error.code}; retry {attempt} of {len(delays) - 1}", flush=True)
-        except urllib.error.URLError:
-            if attempt == len(delays):
+            print(f"Download returned HTTP {error.code} for {name}; retrying", flush=True)
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ValueError) as error:
+            if attempt == len(RETRY_DELAYS):
                 raise
-            print(f"Download failed; retry {attempt} of {len(delays) - 1}", flush=True)
-
-
-def fetch(name, url, digest):
-    CACHE.mkdir(parents=True, exist_ok=True)
-    target = CACHE / name
-    if not target.exists():
-        partial = target.with_suffix(target.suffix + ".part")
-        partial.unlink(missing_ok=True)
-        download_with_retry(url, partial)
-        partial.replace(target)
-    with target.open("rb") as source:
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
-    if actual != digest:
-        raise ValueError(f"Checksum mismatch: {name}")
-    return target
+            print(f"Download failed for {name} ({error}); retrying", flush=True)
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--fetch-only", action="store_true", help="Cache build inputs and Bazel repositories; do not compile")
+    modes.add_argument("--offline", action="store_true", help="Build using verified cached inputs; disable Bazel downloads")
+    args = parser.parse_args()
     env = os.environ.copy()
+    cache = Path(env.get("NPU_CACHE_DIR", CACHE)).resolve()
+    env["NPU_CACHE_DIR"] = str(cache)
     sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
     ndk = Path(env.get("ANDROID_NDK_HOME", str(Path(sdk or "") / "ndk/28.2.13676358")))
     revision_file = ndk / "source.properties"
@@ -74,12 +93,24 @@ def main():
             raise SystemExit("Set BAZEL to a Bazel 7.7.0 binary for this host")
         suffix, digest = bazel_files[host]
         name = "bazel-7.7.0-" + suffix
-        binary = fetch(name, "https://github.com/bazelbuild/bazel/releases/download/7.7.0/" + name, digest)
+        binary = fetch(
+            name, "https://github.com/bazelbuild/bazel/releases/download/7.7.0/" + name,
+            digest, cache=cache, offline=args.offline,
+        )
         binary.chmod(0o755)
         env["BAZEL"] = str(binary)
     env.pop("LITERT_QAIRT_SDK", None)
     env.pop("LITERT_NEURO_PILOT_SDK", None)
-    subprocess.run([str(ROOT / "scripts/build_npu_dispatch.sh")], env=env, check=True)
+    archive = fetch(
+        f"litert-{LITERT_REF}.tar.gz", f"https://github.com/google-ai-edge/LiteRT/archive/{LITERT_REF}.tar.gz",
+        LITERT_DIGEST, cache=cache, offline=args.offline,
+    )
+    command = [str(ROOT / "scripts/build_npu_dispatch.sh"), str(archive)]
+    if args.fetch_only:
+        command.append("--fetch-only")
+    if args.offline:
+        command.append("--offline")
+    subprocess.run(command, env=env, check=True)
 
 
 if __name__ == "__main__":

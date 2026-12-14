@@ -32,17 +32,16 @@ class NpuRuntimeLibraries(
         return directory.absolutePath
     }
 
-    private fun resolve(soc: String): String? {
-        val key = normalize(soc)
-        return when (key) {
-            "tensor g5", "tensor g6" -> key.replace(' ', '_')
-            else -> null
-        }
-    }
-
     companion object {
         const val PACKAGED_GOOGLE_TENSOR = "libnpu_dispatch_google_tensor.so"
         const val LOADER_GOOGLE_TENSOR = "libLiteRtDispatch_GoogleTensor.so"
+
+        internal fun supportsSoc(soc: String): Boolean = resolve(soc) != null
+
+        private fun resolve(soc: String): String? = when (val key = normalize(soc)) {
+            "tensor g5", "tensor g6" -> key.replace(' ', '_')
+            else -> null
+        }
 
         internal fun normalize(value: String): String = value.trim().lowercase().replace('_', ' ').replace(Regex("\\s+"), " ")
 

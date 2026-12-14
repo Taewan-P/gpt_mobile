@@ -269,7 +269,7 @@ class ModelCatalogParserTest {
         assertFalse(gemma4.socToModelFiles.containsKey("SM8750"))
         assertTrue(gemma4.socToModelFiles.containsKey("Tensor G5"))
         assertEquals(8, gemma4.minRamGb)
-        assertEquals(1, catalog.catalogVersion)
+        assertEquals(2, catalog.catalogVersion)
         assertTrue(gemma4.socToModelFiles.containsKey("Tensor G6"))
         val gemma4G6 = gemma4.socToModelFiles.getValue("Tensor G6")
         assertEquals("gemma-4-E2B-it_Google_Tensor_G6.litertlm", gemma4G6.modelFile)

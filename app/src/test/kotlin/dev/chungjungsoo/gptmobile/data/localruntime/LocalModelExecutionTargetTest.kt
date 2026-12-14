@@ -29,12 +29,21 @@ class LocalModelExecutionTargetTest {
     }
 
     @Test
-    fun manualNpu_neverFallsBackToAnotherAccelerator() {
-        assertEquals(
-            listOf("npu"),
-            localModelExecutionTargets(entry(), "npu", "SM8750", true).map { it.accelerator }
-        )
-        assertEquals(emptyList<LocalModelExecutionTarget>(), localModelExecutionTargets(entry(), "npu", "SM8750", false))
+    fun manualTensorNpu_neverFallsBackToAnotherAccelerator() {
+        val tensorEntry = entry().copy(socToModelFiles = mapOf("Tensor G5" to SocVariant(modelFile = "tensor.litertlm")))
+
+        assertEquals(listOf("npu"), localModelExecutionTargets(tensorEntry, "npu", "Tensor G5", true).map { it.accelerator })
+        assertEquals(emptyList<LocalModelExecutionTarget>(), localModelExecutionTargets(tensorEntry, "npu", "Tensor G5", false))
+    }
+
+    @Test
+    fun legacyNpuPreference_fallsBackToCompatibleBaseArtifact() {
+        for (soc in listOf("SM8750", "Dimensity 9400")) {
+            val targets = localModelExecutionTargets(entry(), "npu", soc, false)
+
+            assertEquals(listOf("gpu", "cpu"), targets.map { it.accelerator })
+            assertEquals(listOf("default.litertlm", "default.litertlm"), targets.map { it.download.fileName })
+        }
     }
 
     private fun entry() = CatalogEntry(

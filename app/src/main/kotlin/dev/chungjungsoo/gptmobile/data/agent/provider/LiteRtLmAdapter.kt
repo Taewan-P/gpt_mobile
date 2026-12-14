@@ -75,7 +75,11 @@ class LiteRtLmAdapter(
 
     suspend fun resolvedAccelerator(platform: PlatformV2): String {
         val entry = modelCatalogRepository?.getCachedVisibleEntries()?.firstOrNull { it.id == platform.model }
-            ?: return if (platform.accelerator == "auto") LocalAccelerators.GPU else LocalAccelerators.normalize(platform.accelerator)
+            ?: return when {
+                LocalAccelerators.usesNpuUpgradeFallback(platform.accelerator, deviceSocModel) -> LocalAccelerators.CPU
+                platform.accelerator == LocalAccelerators.AUTO -> LocalAccelerators.GPU
+                else -> LocalAccelerators.normalize(platform.accelerator)
+            }
         return localModelExecutionTargets(entry, platform.accelerator, deviceSocModel, localRuntime.isNpuAvailable())
             .firstOrNull { (platform.model to it) !in failedTargets }
             ?.accelerator ?: LocalAccelerators.CPU
@@ -340,6 +344,7 @@ class LiteRtLmAdapter(
             }
             order.map { LocalModelExecutionTarget(it, ResolvedModelDownload("", "", "", 0)) }
         }
+        val isNpuUpgrade = LocalAccelerators.usesNpuUpgradeFallback(platform.accelerator, deviceSocModel)
         var replacement: LocalModelExecutionTarget? = null
         var failedAccelerator: String? = null
         for (target in targets) {
@@ -366,14 +371,14 @@ class LiteRtLmAdapter(
                     send(ProviderEvent.Notice(loadingModelNotice))
                 }
                 loadEngine(spec)
-                if (failedAccelerator != null) {
-                    val notice = when {
-                        target.accelerator == LocalAccelerators.CPU && failedAccelerator == LocalAccelerators.GPU -> gpuUnavailableNotice
-                        target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
-                        else -> npuUnavailableGpuNotice
-                    }
-                    if (notice.isNotBlank()) send(ProviderEvent.Notice(notice, persistent = true))
+                val notice = when {
+                    !isNpuUpgrade && failedAccelerator == null -> null
+                    isNpuUpgrade && target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
+                    target.accelerator == LocalAccelerators.CPU && failedAccelerator == LocalAccelerators.GPU -> gpuUnavailableNotice
+                    target.accelerator == LocalAccelerators.CPU -> npuUnavailableNotice
+                    else -> npuUnavailableGpuNotice
                 }
+                if (!notice.isNullOrBlank()) send(ProviderEvent.Notice(notice, persistent = true))
                 return spec
             } catch (error: CancellationException) {
                 throw error

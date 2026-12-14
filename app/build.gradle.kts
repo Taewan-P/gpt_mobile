@@ -25,6 +25,7 @@ val npuRoot = rootProject.file("third_party/npu")
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
     compileSdk = 37
+    buildToolsVersion = "37.0.0"
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
@@ -196,6 +197,9 @@ dependencies {
 aboutLibraries {
     // Do not let live GitHub license/funding lookups change the APK between builders.
     offlineMode.set(true)
+    collect {
+        configPath.set(project.layout.projectDirectory.dir("aboutlibraries"))
+    }
     // Remove the "generated" timestamp to allow for reproducible builds
     export {
         excludeFields.add("generated")
