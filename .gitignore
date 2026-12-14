@@ -4,6 +4,7 @@
 
 # Android
 /local.properties
+/local-debug-ndk-version.txt
 
 # Android Studio
 /.idea/caches

@@ -21,19 +21,21 @@ plugins {
 
 val npuExpectedNames = setOf("libnpu_dispatch_google_tensor.so")
 val npuRoot = rootProject.file("third_party/npu")
+val localDebugNdkVersion = providers.fileContents(rootProject.layout.projectDirectory.file("local-debug-ndk-version.txt"))
+    .asText.orNull?.trim()?.takeIf { it.isNotEmpty() }
 
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
-    ndkVersion = "28.2.13676358"
+    ndkVersion = localDebugNdkVersion ?: "28.2.13676358"
 
     defaultConfig {
         applicationId = "dev.chungjungsoo.gptmobile"
         minSdk = 31
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.9.1"
+        versionCode = 26
+        versionName = "0.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -67,6 +69,7 @@ extensions.configure<ApplicationExtension> {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -101,7 +104,8 @@ extensions.configure<ApplicationExtension> {
             }
         }
     }
-    sourceSets.getByName("main").jniLibs.srcDir(npuRoot.resolve("jni"))
+    val npuSourceSet = if (localDebugNdkVersion == null) "main" else "release"
+    sourceSets.getByName(npuSourceSet).jniLibs.srcDir(npuRoot.resolve("jni"))
     sourceSets.getByName("main").assets.srcDir(npuRoot.resolve("notices"))
 }
 
@@ -252,5 +256,6 @@ val verifyNpuLibraries by tasks.registering {
     }
 }
 tasks.configureEach {
+    if (name == "mergeDebugNativeLibs" && localDebugNdkVersion != null) return@configureEach
     if (name.startsWith("merge") && name.endsWith("NativeLibs")) dependsOn(verifyNpuLibraries)
 }

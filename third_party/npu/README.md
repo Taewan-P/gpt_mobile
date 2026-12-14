@@ -6,6 +6,8 @@ Run `python3 scripts/prepare_npu_runtime.py` with Python 3.12+ and NDK r28c (28.
 
 The Gradle build checks that only the Tensor dispatch is staged and verifies its SHA-256. A successful build does not establish NPU execution on a device; compatible firmware and models are still required.
 
+For local Android Studio debugging without Tensor NPU acceleration, put your installed NDK version in `local-debug-ndk-version.txt` at the project root and sync Gradle. Debug builds can then assemble without running the native preparation script. CPU and GPU inference remain available. Remove the file to return to the pinned build configuration.
+
 The License screen credits LiteRT, Abseil C++, and FlatBuffers separately.
 `notices/npu-licenses/` retains the upstream LICENSE files for the LiteRT
 revision above and its Bazel-pinned Abseil C++ `20260526.0` and FlatBuffers

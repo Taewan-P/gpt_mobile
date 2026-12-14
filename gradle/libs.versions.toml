@@ -1,5 +1,5 @@
 [versions]
-agp = "9.2.1"
+agp = "9.4.1"
 autoLicense = "14.2.1"
 kotlin = "2.4.20"
 coreKtx = "1.19.0"
