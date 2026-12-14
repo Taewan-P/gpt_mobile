@@ -25,12 +25,13 @@ class NpuRuntimeInstrumentedTest {
             .reqFeatures.orEmpty().firstOrNull { it.name == "android.hardware.npu" }
         assertTrue("The APK must declare optional NPU access", declared != null && declared.flags and 1 == 0)
         val libraries = NpuRuntimeLibraries(context)
-        assumeTrue("This device has no packaged NPU target", libraries.isAvailable(Build.SOC_MODEL))
-        val directory = File(libraries.prepare(Build.SOC_MODEL))
+        val deviceSocModel = DeviceSocResolver.resolve(context)
+        assumeTrue("This device has no packaged NPU target (soc=$deviceSocModel, raw=${Build.SOC_MODEL})", libraries.isAvailable(deviceSocModel))
+        val directory = File(libraries.prepare(deviceSocModel))
         val dispatch = directory.listFiles().orEmpty().filter { it.name.startsWith("libLiteRtDispatch") }
         assertEquals(1, dispatch.size)
         System.load(dispatch.single().absolutePath)
-        Log.i("NpuRuntimeTest", "Loaded ${dispatch.single().name} for ${Build.SOC_MODEL}")
+        Log.i("NpuRuntimeTest", "Loaded ${dispatch.single().name} for $deviceSocModel (raw=${Build.SOC_MODEL})")
     }
 
     @Test
@@ -39,10 +40,11 @@ class NpuRuntimeInstrumentedTest {
         val downloadModel = InstrumentationRegistry.getArguments().getString("npuDownload") == "true"
         assumeTrue(downloadModel || !modelPath.isNullOrBlank())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deviceSocModel = DeviceSocResolver.resolve(context)
         val entry = context.assets.open("model_catalog.json").bufferedReader().use {
             dev.chungjungsoo.gptmobile.data.catalog.ModelCatalogParser.parse(it.readText())
         }.models.first { it.id == "gemma-4-e2b-it" }
-        val download = checkNotNull(dev.chungjungsoo.gptmobile.data.localmodel.SocVariantResolver.resolve(entry, Build.SOC_MODEL, "npu"))
+        val download = checkNotNull(dev.chungjungsoo.gptmobile.data.localmodel.SocVariantResolver.resolve(entry, deviceSocModel, "npu"))
         val installedModels = if (downloadModel) {
             dev.chungjungsoo.gptmobile.presentation.StartupRecoveryGate.await()
             val dependencies = dagger.hilt.android.EntryPointAccessors.fromApplication(
@@ -106,7 +108,7 @@ class NpuRuntimeInstrumentedTest {
                 "",
                 "Model missing",
                 modelCatalogRepository = catalog,
-                deviceSocModel = Build.SOC_MODEL
+                deviceSocModel = deviceSocModel
             )
             val profile = dev.chungjungsoo.gptmobile.data.database.entity.PlatformV2(
                 name = "NPU test",
@@ -142,11 +144,12 @@ class NpuRuntimeInstrumentedTest {
         val modelPath = arguments.getString("npuModelPath")
         assumeTrue("Pass npuModelPath to run inference validation", !modelPath.isNullOrBlank())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deviceSocModel = DeviceSocResolver.resolve(context)
         val libraries = NpuRuntimeLibraries(context)
-        assertTrue(libraries.isAvailable(Build.SOC_MODEL))
+        assertTrue(libraries.isAvailable(deviceSocModel))
         val config = EngineConfig(
             modelPath = checkNotNull(modelPath),
-            backend = Backend.NPU(libraries.prepare(Build.SOC_MODEL)),
+            backend = Backend.NPU(libraries.prepare(deviceSocModel)),
             maxNumTokens = arguments.getString("npuMaxTokens")?.toIntOrNull() ?: 1024
         )
         Engine(config).use { engine ->
@@ -155,7 +158,7 @@ class NpuRuntimeInstrumentedTest {
                 val reply = conversation.sendMessage("Reply with the word hello.")
                     .contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
                 assertTrue(reply.isNotBlank())
-                Log.i("NpuRuntimeTest", "NPU inference completed on ${Build.SOC_MODEL}: $reply")
+                Log.i("NpuRuntimeTest", "NPU inference completed on $deviceSocModel (raw=${Build.SOC_MODEL}): $reply")
             }
         }
     }

@@ -128,6 +128,10 @@ class PlatformSettingViewModel @Inject constructor(
 
     private fun loadCatalog() {
         viewModelScope.launch {
+            val cached = modelCatalogRepository.getCachedVisibleEntries()
+            if (cached.isNotEmpty()) {
+                _catalogEntries.value = cached
+            }
             _catalogEntries.value = modelCatalogRepository.getVisibleEntries()
         }
     }

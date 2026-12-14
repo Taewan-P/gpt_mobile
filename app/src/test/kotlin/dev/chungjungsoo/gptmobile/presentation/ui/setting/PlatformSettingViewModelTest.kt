@@ -436,6 +436,108 @@ class PlatformSettingViewModelTest {
     }
 
     @Test
+    fun `NPU reports missing runtime on supported Tensor G6 when dispatch library is not bundled`() = runTest {
+        val viewModel = localSettingsViewModel(
+            settings = FakeSettingRepository(localPlatform(model = "gemma-4-e2b-it")),
+            catalog = FakeModelCatalogRepository(
+                listOf(
+                    catalogEntry(
+                        id = "gemma-4-e2b-it",
+                        supportedAccelerators = listOf("npu", "gpu", "cpu"),
+                        socToModelFiles = mapOf("Tensor G6" to SocVariant(modelFile = "gemma4-g6.litertlm"))
+                    )
+                )
+            ),
+            localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = false },
+            deviceSocModel = "Tensor G6"
+        )
+
+        val npu = viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }
+        assertFalse(npu.enabled)
+        assertEquals(AcceleratorUnavailableReason.RUNTIME_NOT_INCLUDED, npu.unavailableReason)
+    }
+
+    @Test
+    fun `NPU reports model has no build on supported Tensor G6 when model lacks a Tensor G6 variant`() = runTest {
+        val viewModel = localSettingsViewModel(
+            settings = FakeSettingRepository(localPlatform(model = "gemma3-1b-it")),
+            catalog = FakeModelCatalogRepository(
+                listOf(
+                    catalogEntry(
+                        id = "gemma3-1b-it",
+                        supportedAccelerators = listOf("npu", "gpu", "cpu"),
+                        socToModelFiles = mapOf("Tensor G5" to SocVariant(modelFile = "gemma3-g5.litertlm"))
+                    )
+                )
+            ),
+            localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = true },
+            deviceSocModel = "Tensor G6"
+        )
+
+        val npu = viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }
+        assertFalse(npu.enabled)
+        assertEquals(AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD, npu.unavailableReason)
+    }
+
+    @Test
+    fun `cached catalog seeds accelerator options while remote refresh is still pending`() = runTest {
+        val cachedEntries = listOf(
+            catalogEntry(
+                id = "gemma-4-e2b-it",
+                supportedAccelerators = listOf("npu", "gpu", "cpu"),
+                socToModelFiles = mapOf("Tensor G6" to SocVariant(modelFile = "gemma4-g6.litertlm"))
+            )
+        )
+        val refreshGate = kotlinx.coroutines.CompletableDeferred<List<CatalogEntry>>()
+        val viewModel = localSettingsViewModel(
+            settings = FakeSettingRepository(localPlatform(model = "gemma-4-e2b-it")),
+            catalog = object : ModelCatalogRepository {
+                override suspend fun getCachedVisibleEntries(): List<CatalogEntry> = cachedEntries
+                override suspend fun getVisibleEntries(): List<CatalogEntry> = refreshGate.await()
+            },
+            localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = true },
+            deviceSocModel = "Tensor G6"
+        )
+
+        val npu = viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }
+        assertTrue(npu.enabled)
+        refreshGate.complete(cachedEntries)
+        assertTrue(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+    }
+
+    @Test
+    fun `empty remote catalog refresh replaces seeded cached entries`() = runTest {
+        val cachedEntries = listOf(
+            catalogEntry(
+                id = "gemma-4-e2b-it",
+                supportedAccelerators = listOf("npu", "gpu", "cpu"),
+                socToModelFiles = mapOf("Tensor G6" to SocVariant(modelFile = "gemma4-g6.litertlm"))
+            )
+        )
+        val refreshGate = kotlinx.coroutines.CompletableDeferred<List<CatalogEntry>>()
+        val viewModel = localSettingsViewModel(
+            settings = FakeSettingRepository(localPlatform(model = "gemma-4-e2b-it")),
+            catalog = object : ModelCatalogRepository {
+                override suspend fun getCachedVisibleEntries(): List<CatalogEntry> = cachedEntries
+                override suspend fun getVisibleEntries(): List<CatalogEntry> = refreshGate.await()
+            },
+            localRuntime = FakeLocalRuntime().apply { isNpuRuntimeAvailable = true },
+            deviceSocModel = "Tensor G6"
+        )
+
+        assertTrue(viewModel.acceleratorOptions.value.single { it.accelerator == LocalAccelerators.NPU }.enabled)
+
+        refreshGate.complete(emptyList())
+
+        val refreshed = viewModel.acceleratorOptions.value
+        assertTrue(refreshed.none { it.enabled })
+        assertEquals(
+            AcceleratorUnavailableReason.MODEL_HAS_NO_BUILD,
+            refreshed.single { it.accelerator == LocalAccelerators.NPU }.unavailableReason
+        )
+    }
+
+    @Test
     fun `accelerator options include enabled NPU when the model and device SOC qualify`() = runTest {
         val viewModel = localSettingsViewModel(
             settings = FakeSettingRepository(localPlatform(model = "cpu-gpu")),
@@ -700,7 +802,7 @@ class PlatformSettingViewModelTest {
 
     private fun localSettingsViewModel(
         settings: FakeSettingRepository,
-        catalog: FakeModelCatalogRepository = FakeModelCatalogRepository(
+        catalog: ModelCatalogRepository = FakeModelCatalogRepository(
             listOf(catalogEntry("gemma3-1b-it", supportedAccelerators = listOf("cpu", "gpu")))
         ),
         localModels: LocalModelRepository = FakeLocalModelRepository(),

@@ -85,6 +85,11 @@ class SocVariantResolverTest {
         assertEquals("b3ca0d2f076785a8f4b2219ddbd2bdb99954eae1", resolved.commitHash)
         assertEquals(3_313_938_293L, resolved.sizeInBytes)
         assertEquals(4096, resolved.contextSize)
+
+        for (alias in listOf("Google Tensor G6", "Tensor-G6", "Tensor G6 (malibu)")) {
+            val aliasResolved = SocVariantResolver.resolve(gemma4, deviceSocModel = alias, accelerator = "npu")
+            assertEquals(alias, resolved, aliasResolved)
+        }
     }
 
     @Test

@@ -185,6 +185,7 @@
     <string name="accelerator_unavailable_model_no_gpu_build">This model has no GPU build</string>
     <string name="accelerator_unavailable_model_no_npu_build">This model has no NPU build</string>
     <string name="accelerator_unavailable_device_npu">This device\'s NPU isn\'t supported</string>
+    <string name="accelerator_unavailable_npu_runtime_missing">NPU runtime isn\'t included in this build</string>
     <string name="timeout">Timeout</string>
     <string name="timeout_icon">Timeout Icon</string>
     <string name="timeout_seconds_label">Timeout (seconds)</string>

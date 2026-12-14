@@ -3,7 +3,6 @@ package dev.chungjungsoo.gptmobile.presentation
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.hilt.work.HiltWorkerFactory
@@ -19,6 +18,7 @@ import dev.chungjungsoo.gptmobile.data.backup.SanitizedChatBackup
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentPersistenceDao
 import dev.chungjungsoo.gptmobile.data.database.dao.AgentRunDao
 import dev.chungjungsoo.gptmobile.data.localmodel.PendingLocalPlatformActivator
+import dev.chungjungsoo.gptmobile.data.localruntime.DeviceSocResolver
 import dev.chungjungsoo.gptmobile.data.localruntime.LocalRuntime
 import dev.chungjungsoo.gptmobile.data.localruntime.NpuRuntimeLibraries
 import dev.chungjungsoo.gptmobile.data.repository.LocalModelRepository
@@ -56,7 +56,7 @@ class GPTMobileApp :
         registerActivityLifecycleCallbacks(AppForegroundTracker)
         StartupRecoveryGate.start(applicationScope) {
             runCatching {
-                NpuRuntimeLibraries(this@GPTMobileApp).removeObsoleteDispatch(Build.SOC_MODEL.orEmpty())
+                NpuRuntimeLibraries(this@GPTMobileApp).removeObsoleteDispatch(DeviceSocResolver.resolve(this@GPTMobileApp))
             }.onFailure { error ->
                 Log.w(TAG, "Unable to clean retired NPU dispatch files.", error)
             }

@@ -46,6 +46,11 @@ class NpuRuntimeLibrariesTest {
         assertEquals(setOf(NpuRuntimeLibraries.LOADER_GOOGLE_TENSOR), dir.list()?.toSet())
         assertTrue(helper.isAvailable("tensor_g5"))
         assertTrue(helper.isAvailable("Tensor G6"))
+        assertTrue(helper.isAvailable("Google Tensor G6"))
+        assertTrue(helper.isAvailable("Tensor-G6"))
+        assertTrue(helper.isAvailable("Tensor G6 (malibu)"))
+        assertFalse(helper.isAvailable("Tensor G4"))
+        assertFalse(helper.isAvailable("Tensor G7"))
         val link = File(dir, NpuRuntimeLibraries.LOADER_GOOGLE_TENSOR).toPath()
         assertEquals(File(native, NpuRuntimeLibraries.PACKAGED_GOOGLE_TENSOR).toPath(), Files.readSymbolicLink(link))
     }

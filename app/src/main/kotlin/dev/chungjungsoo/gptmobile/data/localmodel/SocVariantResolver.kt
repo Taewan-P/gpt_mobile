@@ -2,6 +2,8 @@ package dev.chungjungsoo.gptmobile.data.localmodel
 
 import dev.chungjungsoo.gptmobile.data.catalog.CatalogEntry
 import dev.chungjungsoo.gptmobile.data.catalog.SocVariant
+import dev.chungjungsoo.gptmobile.data.localruntime.DeviceSocResolver
+import java.util.Locale
 
 data class ResolvedModelDownload(
     val fileName: String,
@@ -71,9 +73,7 @@ object SocVariantResolver {
         return socToModelFiles.keys.firstOrNull { normalizeSocKey(it) == needle }
     }
 
-    internal fun normalizeSocKey(value: String): String = value
-        .trim()
-        .lowercase()
-        .replace('_', ' ')
-        .replace(Regex("\\s+"), " ")
+    internal fun normalizeSocKey(value: String): String =
+        DeviceSocResolver.canonicalTensorSocOrNull(value)?.lowercase(Locale.ROOT)
+            ?: DeviceSocResolver.normalizeRaw(value)
 }
