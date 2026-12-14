@@ -11,14 +11,13 @@ permissions:
 
 concurrency:
   group: fdroid-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     shell: bash
 
 env:
-  F_DROID_SERVER_VERSION: '2.4.6'
   ANDROID_BUILD_TOOLS: '37.0.0'
   ANDROID_NDK: '28.2.13676358' # r28c
   JAVA_TOOL_OPTIONS: -XX:-UseContainerSupport
@@ -69,7 +68,12 @@ jobs:
 
       - name: Install F-Droid tools
         if: matrix.kind == 'fdroid'
-        run: python3 -m pip install "fdroidserver==$F_DROID_SERVER_VERSION" 'androguard==4.1.4'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fdroid-venv"
+          python="$RUNNER_TEMP/fdroid-venv/bin/python"
+          "$python" -m pip install --require-hashes -r scripts/ci/fdroid-build-requirements.txt
+          "$python" -m pip install --require-hashes --no-build-isolation -r scripts/ci/fdroid-requirements.txt
+          echo "$RUNNER_TEMP/fdroid-venv/bin" >> "$GITHUB_PATH"
 
       - name: Run F-Droid source scan, rebuild and scan the APK
         if: matrix.kind == 'fdroid'
@@ -112,7 +116,7 @@ jobs:
   verify:
     name: F-Droid verification gate
     needs: build
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -124,6 +128,11 @@ jobs:
             echo "::error::F-Droid and standard release builds must both succeed (result: $BUILD_RESULT)"
             exit 1
           fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
@@ -145,7 +154,11 @@ jobs:
           LD_LIBRARY_PATH: ""
         run: |
           sdkmanager "build-tools;$ANDROID_BUILD_TOOLS"
-          python3 -m pip install "fdroidserver==$F_DROID_SERVER_VERSION" 'androguard==4.1.4'
+          python3 -m venv "$RUNNER_TEMP/fdroid-venv"
+          python="$RUNNER_TEMP/fdroid-venv/bin/python"
+          "$python" -m pip install --require-hashes -r scripts/ci/fdroid-build-requirements.txt
+          "$python" -m pip install --require-hashes --no-build-isolation -r scripts/ci/fdroid-requirements.txt
+          echo "$RUNNER_TEMP/fdroid-venv/bin" >> "$GITHUB_PATH"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

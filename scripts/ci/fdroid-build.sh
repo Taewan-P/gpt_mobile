@@ -12,7 +12,34 @@ ndk="$sdk/ndk/${ANDROID_NDK:-28.2.13676358}"
 test -s "$ndk/source.properties"
 
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+cleanup() {
+    local status=$?
+    local native="$work/build/.gptmobile-build-$commit/native"
+    local bazel="$native/bazel-7.7.0-linux-x86_64"
+    local server workspace
+    for server in "$native"/bazel-root/*/server/server.pid.txt; do
+        [[ -s "$server" ]] || continue
+        # The launcher computes the output base from its workspace directory.
+        # Wait for shutdown before deleting either that workspace or its cache.
+        local stopped=false
+        for workspace in "$native"/LiteRT-*; do
+            [[ -d "$workspace" ]] || continue
+            if (cd -- "$workspace" &&
+                timeout 30s "$bazel" "--output_user_root=$native/bazel-root" shutdown); then
+                stopped=true
+            fi
+            break
+        done
+        if [[ "$stopped" != true ]]; then
+            echo "Could not stop Bazel; preserving its temporary tree: $work" >&2
+            exit "$status"
+        fi
+        break
+    done
+    rm -rf -- "$work" || echo "Could not remove temporary F-Droid tree: $work" >&2
+    exit "$status"
+}
+trap cleanup EXIT
 export GRADLE_USER_HOME="$work/gradle-home"
 # F-Droid removes the wrapper before scanning. Install its checksum-pinned
 # distribution outside the source directory before letting F-Droid use it.
