@@ -1,4 +1,8 @@
-"""Exercise the installed F-Droid scanner on isolated copies of Gradle settings."""
+"""Exercise the installed F-Droid scanner on isolated copies of Gradle settings.
+
+The project settings must scan clean. Replacing the Central mirror host with an
+unapproved host must be rejected for both repository declarations.
+"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
