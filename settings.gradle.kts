@@ -5,10 +5,7 @@ pluginManagement {
         // those transport failures into "Plugin was not found", so resolution must
         // not depend on repo.maven.apache.org for artifacts that the mirror has.
         //
-        // fdroidserver master allowlists this host (MR !1880, merged 2026-12-09).
-        // The pinned CI release 2.4.6 does not; CI patches that install. Production
-        // F-Droid that still runs 2.4.6 unmodified would reject this URL until it
-        // upgrades — there is no other allowlisted Central mirror in 2.4.6.
+        // F-Droid allows this mirror upstream (fdroidserver !1878).
         maven {
             name = "GoogleMavenCentralMirror"
             url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
@@ -47,7 +44,6 @@ dependencyResolutionManagement {
             name = "GoogleMavenCentralMirror"
             url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
         }
-        maven { url = uri("https://jitpack.io") }
         mavenCentral()
     }
 }
