@@ -1,4 +1,4 @@
-# Python 3.12, Ubuntu 24.04 x86_64; artifact SHA-256 from PyPI.
+# Python 3.12, Ubuntu 24.04 x86_64; SHA-256 pins for PyPI packages and the upstream GitLab archive.
 # Install with --require-hashes --no-build-isolation after the bootstrap lock.
 alembic==1.20.1 --hash=sha256:9970712cfb81ea26c8658d378aaa5b8f6ff9146e5bb111d70497c164016cf598
 androguard==4.1.4 --hash=sha256:6265a6d4007401cf5a62a98fa99a1c2994644d4311da031a5398efe3bcaa63b0
@@ -19,7 +19,8 @@ cryptography==51.0.1 --hash=sha256:17805e0fa1d90997b0841d4091e7f96b333af9ad5807f
 dataset==2.0.0 --hash=sha256:c08354c068002c2beb7811b37b8abf434e1fc333898f8cfc2be32df3f14099b3
 defusedxml==0.7.1 --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
 executing==2.3.0 --hash=sha256:736e859c9f8701f11fcf516856f26f562e04776387824b43a35a1dfe21c84122
-fdroidserver==2.4.6 --hash=sha256:7670265ee239665eb8cbaa98839e6e863aca9f2f13a41fd1c26a2cc379e22984
+# Official F-Droid build revision with the Google Central mirror allowlist (!1878).
+fdroidserver @ https://gitlab.com/fdroid/fdroidserver/-/archive/e9dcaa11bccec6c0376563055756f7d96eb45ce5/fdroidserver-e9dcaa11bccec6c0376563055756f7d96eb45ce5.tar.gz --hash=sha256:ce8ddf03564c9792dbe94894caf42bc22f8fa477491dc0f486681fb676b3bae3
 gitdb==4.0.12 --hash=sha256:67073e15955400952c6565cc3e707c554a4eea2e428946f7a4c162fab9bd9bcf
 gitpython==3.2.1 --hash=sha256:d66b0832aa8755c1a84892937282df0befb16c97e5a64aeebd68be9c5e323f53
 idna==3.22 --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
@@ -42,6 +43,7 @@ pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bb
 pexpect==4.9.0 --hash=sha256:7236d1e080e4936be2dc3e326cec0af72acf9212a7e1d060210e70a47e253523
 pillow==13.0.0 --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca
 platformdirs==4.14.10 --hash=sha256:07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207
+progress==1.6.1 --hash=sha256:5239f22f305c12fdc8ce6e0e47f70f21622a935e16eafc4535617112e7c7ea0b
 prompt-toolkit==3.0.53 --hash=sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2
 psutil==7.2.2 --hash=sha256:076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9
 ptyprocess==0.7.0 --hash=sha256:4b41f3967fce3af57cc7e94b888626c18bf37a083e3651ca8feeb66d492fef35
@@ -56,7 +58,8 @@ python-vagrant==1.0.0 --hash=sha256:9f24a29e3f7b17d79c399d0f358d9cc1b76fd5495698
 pyyaml==6.0.4 --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0
 qrcode==8.2 --hash=sha256:16e64e0716c14960108e85d853062c9e8bba5ca8252c0b4d0231b9df4060ff4f
 requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
-ruamel-yaml==0.17.21 --hash=sha256:742b35d3d665023981bd6d16b3d24248ce5df75fdb4e2924e93a05c1f8b61ca7
+ruamel-yaml==0.18.16 --hash=sha256:048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba
+ruamel-yaml-clib==0.2.15 --hash=sha256:11e5499db1ccbc7f4b41f0565e4f799d863ea720e01d3e99fa0b7b5fcd7802c9
 sdkmanager==0.7.2 --hash=sha256:44af591fd60aafd34aa1bb7f759c8cde9ede72d984a1b688e0563e262e559265
 smmap==5.0.3 --hash=sha256:c106e05d5a61449cf6ba9a1e650227ecfb141590d2a98412103ff35d89fc7b2f
 sqlalchemy==2.1.10 --hash=sha256:e2a8b2602a100a9c57ce82e9f346360f26348f4da1ec288f7c72b1b08c4e3ca0

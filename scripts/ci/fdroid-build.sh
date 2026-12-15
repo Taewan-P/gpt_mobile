@@ -8,7 +8,13 @@ commit=$(git -C "$source_dir" rev-parse HEAD)
 test "$commit" = "${GITHUB_SHA:-$commit}"
 app=dev.chungjungsoo.gptmobile
 sdk=${ANDROID_HOME:?Set ANDROID_HOME}
-ndk="$sdk/ndk/${ANDROID_NDK:-28.2.13676358}"
+# The runner image sets ANDROID_NDK to a preinstalled NDK path. The F-Droid
+# workflow overrides it with the pinned revision; a path must not select the NDK.
+ndk_revision=28.2.13676358
+if [[ "${ANDROID_NDK:-}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    ndk_revision=$ANDROID_NDK
+fi
+ndk="$sdk/ndk/$ndk_revision"
 test -s "$ndk/source.properties"
 
 work=$(mktemp -d)
@@ -46,9 +52,7 @@ export GRADLE_USER_HOME="$work/gradle-home"
 (cd "$source_dir" && ./gradlew --version)
 mapfile -t gradles < <(find "$GRADLE_USER_HOME/wrapper/dists" -path '*/bin/gradle' -type f)
 test "${#gradles[@]}" -eq 1
-printf '#!/usr/bin/env bash\nexec bash %q %q "$@"\n' \
-    "$source_dir/scripts/ci/fdroid-gradle-retry.sh" "${gradles[0]}" > "$work/gradle"
-chmod +x "$work/gradle"
+ln -s -- "${gradles[0]}" "$work/gradle"
 
 cd "$work"
 mkdir -p metadata build

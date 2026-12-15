@@ -1,5 +1,15 @@
 pluginManagement {
     repositories {
+        // Prefer Google's Maven Central mirror. GitHub-hosted runners share egress
+        // IPs that Sonatype rate-limits (HTTP 429). Gradle's plugin resolver turns
+        // those transport failures into "Plugin was not found", so resolution must
+        // not depend on repo.maven.apache.org for artifacts that the mirror has.
+        //
+        // F-Droid allows this mirror upstream (fdroidserver !1878).
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -10,8 +20,11 @@ pluginManagement {
                 excludeGroup("com.google.dagger.hilt.android")
             }
         }
-        mavenCentral()
+        // Portal-only plugins (e.g. aboutlibraries) are not on the Central mirror.
+        // Keep this before the Maven Central fallback: an HTTP 429 from Central is a
+        // fatal transport error that would otherwise stop resolution before Portal.
         gradlePluginPortal()
+        mavenCentral()
     }
     resolutionStrategy {
         eachPlugin {
@@ -27,8 +40,11 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
-        maven { url = uri("https://jitpack.io") }
     }
 }
 
