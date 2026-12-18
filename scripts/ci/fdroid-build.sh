@@ -55,14 +55,18 @@ test "${#gradles[@]}" -eq 1
 ln -s -- "${gradles[0]}" "$work/gradle"
 
 cd "$work"
-mkdir -p metadata build
+mkdir -p metadata srclibs build/srclib
+bash "$source_dir/scripts/ci/checkout-litert.sh" build/srclib/LiteRT
+litert_repo=$(git -C build/srclib/LiteRT remote get-url origin)
+printf 'git %s\n' "$litert_repo" > build/srclib/.fdroidvcs-LiteRT
+printf 'RepoType: git\nRepo: %s\n' "$litert_repo" > srclibs/LiteRT.yml
 # Seed F-Droid's VCS checkout with the exact merge/ref SHA. Fetching origin
 # again could select a newer ref (or not find the synthetic PR merge commit).
 git clone --quiet --local --no-hardlinks -- "$source_dir" "build/$app"
 git -C "build/$app" checkout --quiet --detach "$commit"
 printf 'git %s\n' "$source_dir" > "build/.fdroidvcs-$app"
 
-version_code=$(python3 - "$source_dir" "$commit" "$app" "$sdk" "$ndk" <<'PY'
+version_code=$(python3 -B - "$source_dir" "$commit" "$app" "$sdk" "$ndk" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -70,6 +74,9 @@ import sys
 import yaml
 
 repo, commit, app, sdk, ndk = sys.argv[1:]
+sys.path.insert(0, str(Path(repo) / "scripts"))
+from prepare_npu_runtime import LITERT_REF
+
 gradle = (Path(repo) / "app/build.gradle.kts").read_text()
 codes = re.findall(r"^\s*versionCode\s*=\s*([1-9][0-9]*)\s*$", gradle, re.M)
 versions = re.findall(r'^\s*versionName\s*=\s*"([^"\n]+)"\s*$', gradle, re.M)
@@ -91,10 +98,11 @@ Path(f"metadata/{app}.yml").write_text(yaml.safe_dump({
         "subdir": "app",
         "gradle": ["yes"],
         "ndk": "r28c",
+        "srclibs": [f"LiteRT@{LITERT_REF}"],
         # Exercise the same release hooks and F-Droid scan order as fdroiddata.
         "prebuild": [
             "python3 ../scripts/ci/fdroid-audit.py source ..",
-            'bash ../distribution/fdroid/build-steps.sh prebuild "$$SDK$$" "$$NDK$$" "$$COMMIT$$"',
+            'bash ../distribution/fdroid/build-steps.sh prebuild "$$SDK$$" "$$NDK$$" "$$COMMIT$$" "$$LiteRT$$"',
         ],
         "build": [
             'bash ../distribution/fdroid/build-steps.sh build "$$SDK$$" "$$NDK$$" "$$COMMIT$$"',
@@ -105,7 +113,8 @@ print(codes[0])
 PY
 )
 
-fdroid build --test --stop --no-tarball --no-refresh --scan-binary --verbose "$app:$version_code"
+# F-Droid checks out the srclib again before prebuild. Keep LFS pointers intact.
+GIT_LFS_SKIP_SMUDGE=1 fdroid build --test --stop --no-tarball --no-refresh --scan-binary --verbose "$app:$version_code"
 test "$(git -C "build/$app" rev-parse HEAD)" = "$commit"
 apk="tmp/${app}_${version_code}.apk"
 test -s "$apk"

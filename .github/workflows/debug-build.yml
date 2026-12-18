@@ -69,7 +69,8 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           export NPU_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/gptmobile-native.XXXXXX")"
-          python3 scripts/prepare_npu_runtime.py --fetch-only
+          bash scripts/ci/checkout-litert.sh "$NPU_CACHE_DIR/checkout"
+          python3 scripts/prepare_npu_runtime.py --fetch-only --litert-checkout "$NPU_CACHE_DIR/checkout"
           python3 scripts/prepare_npu_runtime.py --offline
           git diff --exit-code -- third_party/npu/native-sha256.json
 

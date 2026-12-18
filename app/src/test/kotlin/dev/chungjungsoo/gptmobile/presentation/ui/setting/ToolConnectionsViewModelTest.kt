@@ -632,6 +632,8 @@ class ToolConnectionsViewModelTest {
 
             viewModel.startOAuth("connection-1")
             val authorizationUri = launch.await()
+            // The launch is emitted before the start job clears the busy flag in finally.
+            viewModel.uiState.first { it.busyConnectionUid == null }
             val state = URI(authorizationUri).rawQuery.formValues().getValue("state")
             val completion = async(start = CoroutineStart.UNDISPATCHED) {
                 viewModel.uiState.first { uiState ->

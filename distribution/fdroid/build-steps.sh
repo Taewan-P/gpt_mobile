@@ -58,6 +58,8 @@ pin_assembly_jdk() {
 
 case "$phase" in
     prebuild)
+        checkout=${5:?Pass the LiteRT srclib checkout to prebuild}
+        test -d "$checkout"
         [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]]
         python3 -c 'import sys; assert sys.version_info >= (3, 12), "Python 3.12+ is required"'
         mkdir -p "$work"
@@ -95,7 +97,7 @@ case "$phase" in
             fi
         fi
         check_tools
-        python3 "$repo/scripts/prepare_npu_runtime.py" --fetch-only
+        python3 "$repo/scripts/prepare_npu_runtime.py" --fetch-only --litert-checkout "$checkout"
         ;;
     build)
         check_tools

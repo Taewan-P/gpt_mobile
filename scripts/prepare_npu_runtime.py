@@ -65,6 +65,35 @@ def fetch(name, url, digest, *, cache=None, offline=False):
             partial.unlink(missing_ok=True)
 
 
+def archive_litert_checkout(checkout, cache):
+    """Archive the pinned Git object, ignoring uncommitted worktree changes."""
+    if not checkout.is_dir() or not (checkout / ".git").exists():
+        raise ValueError(f"Expected a LiteRT Git checkout at {checkout}")
+    git = ["git", "--no-replace-objects", "-C", str(checkout)]
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if head != LITERT_REF:
+        raise ValueError(f"LiteRT HEAD mismatch: expected {LITERT_REF}, got {head}")
+
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / f"litert-{LITERT_REF}.tar.gz"
+    # GitHub's tarball uses GNU gzip -n. Check both commands before publishing.
+    with tempfile.TemporaryDirectory(dir=cache) as scratch:
+        partial = Path(scratch) / target.name
+        command = [*git, "archive", "--format=tar", f"--prefix=LiteRT-{LITERT_REF}/", LITERT_REF]
+        # GitHub's pinned source archive contains LFS pointers. git archive
+        # can otherwise smudge them into prebuilt binaries on LFS-enabled hosts.
+        env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
+        with partial.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, env=env) as archive:
+            subprocess.run(["gzip", "-n", "-6"], stdin=archive.stdout, stdout=output, check=True)
+        if archive.returncode:
+            raise subprocess.CalledProcessError(archive.returncode, command)
+        actual = sha256(partial)
+        if actual != LITERT_DIGEST:
+            raise ValueError(f"LiteRT SHA-256 mismatch: expected {LITERT_DIGEST}, got {actual}")
+        partial.replace(target)
+    return target
+
+
 def prepare_litert_source(archive, cache, digest, *, offline=False):
     """Preserve repository inputs and filesystem identity across the two phases."""
     workspace = cache / f"LiteRT-{LITERT_REF}"
@@ -110,7 +139,10 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--fetch-only", action="store_true", help="Cache build inputs and Bazel repositories; do not compile")
     modes.add_argument("--offline", action="store_true", help="Build using verified cached inputs; disable Bazel downloads")
+    parser.add_argument("--litert-checkout", help="Use this pinned Git checkout with --fetch-only")
     args = parser.parse_args()
+    if args.litert_checkout is not None and (not args.fetch_only or not args.litert_checkout):
+        parser.error("--litert-checkout requires a nonempty path and --fetch-only")
     env = os.environ.copy()
     cache = Path(env.get("NPU_CACHE_DIR", CACHE)).resolve()
     env["NPU_CACHE_DIR"] = str(cache)
@@ -142,10 +174,13 @@ def main():
         env["BAZEL"] = str(binary)
     env.pop("LITERT_QAIRT_SDK", None)
     env.pop("LITERT_NEURO_PILOT_SDK", None)
-    archive = fetch(
-        f"litert-{LITERT_REF}.tar.gz", f"https://github.com/google-ai-edge/LiteRT/archive/{LITERT_REF}.tar.gz",
-        LITERT_DIGEST, cache=cache, offline=args.offline,
-    )
+    if args.litert_checkout is not None:
+        archive = archive_litert_checkout(Path(args.litert_checkout), cache)
+    else:
+        archive = fetch(
+            f"litert-{LITERT_REF}.tar.gz", f"https://github.com/google-ai-edge/LiteRT/archive/{LITERT_REF}.tar.gz",
+            LITERT_DIGEST, cache=cache, offline=args.offline,
+        )
     workspace = prepare_litert_source(archive, cache, LITERT_DIGEST, offline=args.offline)
     command = [str(ROOT / "scripts/build_npu_dispatch.sh"), str(workspace)]
     if args.fetch_only:
