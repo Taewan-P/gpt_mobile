@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,27 @@ class LiteRTCheckoutTest(unittest.TestCase):
         self.checkout.rename(self.checkout.with_suffix(".gone"))
         self.invoke("--offline")
         self.assertEqual((self.cache / "modes").read_text().splitlines(), ["--fetch-only", "--offline"])
+
+    @unittest.skipUnless(shutil.which("git-lfs"), "requires Git LFS")
+    def test_archive_keeps_pointers_with_lfs_smudge_enabled(self):
+        subprocess.run(self.git + ["lfs", "install", "--local", "--skip-repo"], check=True)
+        (self.checkout / ".gitattributes").write_text("vendor.so filter=lfs -text\n")
+        (self.checkout / "vendor.so").write_bytes(b"expanded binary")
+        subprocess.run(self.git + ["add", ".gitattributes", "vendor.so"], check=True)
+        self.commit()
+        ref = subprocess.check_output(self.git + ["rev-parse", "HEAD"], text=True).strip()
+        pointer = subprocess.check_output(self.git + ["show", "HEAD:vendor.so"])
+        self.assertIn(b"oid sha256:", pointer)
+        command = self.git + ["archive", f"--prefix=LiteRT-{ref}/", ref]
+        with patch.dict(os.environ, GIT_LFS_SKIP_SMUDGE="1"):
+            tar = subprocess.check_output(command)
+        digest = hashlib.sha256(subprocess.check_output(["gzip", "-n"], input=tar)).hexdigest()
+        with patch.dict(os.environ, GIT_LFS_SKIP_SMUDGE="0"), patch.multiple(
+            runtime, LITERT_REF=ref, LITERT_DIGEST=digest
+        ):
+            self.assertNotEqual(subprocess.check_output(command), tar)
+            self.prepare()
+        self.assertEqual((self.cache / f"LiteRT-{ref}/vendor.so").read_bytes(), pointer)
 
     def test_missing_checkout_even_with_valid_cache(self):
         self.prepare()

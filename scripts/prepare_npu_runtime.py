@@ -80,7 +80,10 @@ def archive_litert_checkout(checkout, cache):
     with tempfile.TemporaryDirectory(dir=cache) as scratch:
         partial = Path(scratch) / target.name
         command = [*git, "archive", "--format=tar", f"--prefix=LiteRT-{LITERT_REF}/", LITERT_REF]
-        with partial.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE) as archive:
+        # GitHub's pinned source archive contains LFS pointers. git archive
+        # can otherwise smudge them into prebuilt binaries on LFS-enabled hosts.
+        env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
+        with partial.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, env=env) as archive:
             subprocess.run(["gzip", "-n", "-6"], stdin=archive.stdout, stdout=output, check=True)
         if archive.returncode:
             raise subprocess.CalledProcessError(archive.returncode, command)

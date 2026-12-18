@@ -113,7 +113,8 @@ print(codes[0])
 PY
 )
 
-fdroid build --test --stop --no-tarball --no-refresh --scan-binary --verbose "$app:$version_code"
+# F-Droid checks out the srclib again before prebuild. Keep LFS pointers intact.
+GIT_LFS_SKIP_SMUDGE=1 fdroid build --test --stop --no-tarball --no-refresh --scan-binary --verbose "$app:$version_code"
 test "$(git -C "build/$app" rev-parse HEAD)" = "$commit"
 apk="tmp/${app}_${version_code}.apk"
 test -s "$apk"

@@ -8,4 +8,4 @@ mkdir -- "$checkout"
 git -C "$checkout" init -q
 git -C "$checkout" remote add origin https://github.com/google-ai-edge/LiteRT
 git -C "$checkout" fetch --no-tags --depth=1 origin "$ref"
-git -C "$checkout" checkout -q --detach "$ref"
+GIT_LFS_SKIP_SMUDGE=1 git -C "$checkout" checkout -q --detach "$ref"
