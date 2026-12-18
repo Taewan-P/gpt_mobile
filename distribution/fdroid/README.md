@@ -11,11 +11,24 @@ subdir: app
 gradle:
   - yes
 ndk: r28c
-prebuild: bash ../distribution/fdroid/build-steps.sh prebuild "$$SDK$$" "$$NDK$$" "$$COMMIT$$"
+srclibs:
+  - LiteRT@9fe5be45564c868408e6514c8aabb83e211a0911
+prebuild: bash ../distribution/fdroid/build-steps.sh prebuild "$$SDK$$" "$$NDK$$" "$$COMMIT$$" "$$LiteRT$$"
 build: bash ../distribution/fdroid/build-steps.sh build "$$SDK$$" "$$NDK$$" "$$COMMIT$$"
 ```
 
-Use a Linux x86_64 builder with Python 3.12+, `curl`, `sdkmanager` and a
+Define `srclibs/LiteRT.yml` in fdroiddata if it does not already exist:
+
+```yaml
+RepoType: git
+Repo: https://github.com/google-ai-edge/LiteRT
+```
+
+Keep the srclib revision in sync with `LITERT_REF` in
+`scripts/prepare_npu_runtime.py`. This recipe applies to releases containing
+the checkout argument. Leave the v0.10.0 recipe unchanged.
+
+Use a Linux x86_64 builder with Git, GNU gzip, Python 3.12+, `curl`, `sdkmanager` and a
 Java 17+ bootstrap JDK for F-Droid's initial Gradle `clean`. That initial
 step doesn't compile the app. The prebuild hook provisions Android
 platforms 35 (LiteRT) and 37.0 (app), Build Tools 37.0.0, and
@@ -29,8 +42,11 @@ does not accept terms or answer prompts: provide a fully provisioned SDK,
 or, where necessary, run `sdkmanager --sdk_root=/path/to/sdk --licenses`
 interactively before starting the build. Installer failures stop the build.
 
-The prebuild hook fetches the checksum-pinned LiteRT sources and Bazel
-and analyzes the Tensor target to prefetch its Bazel dependencies without
+The prebuild hook requires the F-Droid LiteRT checkout, even with a warm
+cache. It verifies HEAD, archives the committed files only, and verifies
+the pinned archive SHA-256 before replacing the cached archive. There is
+no fallback download of LiteRT. It provisions checksum-pinned Bazel and
+analyzes the Tensor target to prefetch its Bazel dependencies without
 compiling. The cache is outside the app checkout; don't add source scan
 exclusions. The tracked Gradle properties remain unchanged during prebuild
 and the scan. After the scan, the build hook pins Temurin for Gradle

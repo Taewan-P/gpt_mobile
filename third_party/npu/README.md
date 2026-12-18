@@ -4,6 +4,12 @@ The same APK is used for GitHub releases and F-Droid. It supports CPU and GPU lo
 
 Run `python3 scripts/prepare_npu_runtime.py` with Python 3.12+ and NDK r28c (28.2.13676358) before assembling. The script obtains pinned Bazel and builds the Tensor dispatch from the Litert-LM 0.17.0 LiteRT revision `9fe5be45564c868408e6514c8aabb83e211a0911`. The same NDK revision is used for Gradle packaging. The staged library and its upstream Apache-2.0 notices are included in the APK; the Tensor driver comes from the device. The stage does not download SDKs from Qualcomm or MediaTek.
 
+CI and F-Droid use `python3 scripts/prepare_npu_runtime.py --fetch-only --litert-checkout /path/to/LiteRT`
+with Git and GNU gzip. This validates the exact commit and archive digest.
+Run `python3 scripts/prepare_npu_runtime.py --offline` with the same cache
+to build without the checkout. Local builds without the checkout option
+retain the pinned archive download.
+
 The Gradle build checks that only the Tensor dispatch is staged and verifies its SHA-256. A successful build does not establish NPU execution on a device; compatible firmware and models are still required.
 
 ## Android Studio debug builds

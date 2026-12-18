@@ -91,7 +91,8 @@ jobs:
           export NPU_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/gptmobile-native.XXXXXX")"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           python3 scripts/ci/fdroid-audit.py source .
-          python3 scripts/prepare_npu_runtime.py --fetch-only
+          bash scripts/ci/checkout-litert.sh "$NPU_CACHE_DIR/checkout"
+          python3 scripts/prepare_npu_runtime.py --fetch-only --litert-checkout "$NPU_CACHE_DIR/checkout"
           python3 scripts/prepare_npu_runtime.py --offline
           git diff --exit-code -- third_party/npu/native-sha256.json
           ./gradlew assembleRelease --no-daemon
