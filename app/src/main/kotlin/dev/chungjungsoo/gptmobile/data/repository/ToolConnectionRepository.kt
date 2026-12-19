@@ -72,11 +72,17 @@ class ToolConnectionRepository internal constructor(
         toolConnectionDao.removeWebSearchBinding(profileUid)
     }
 
-    suspend fun setReadUrlBinding(profileUid: String, enabled: Boolean) {
+    suspend fun setReadUrlBinding(profileUid: String, enabled: Boolean) =
+        setBuiltInToolBinding(profileUid, BuiltInAgentTool.READ_URL, enabled)
+
+    suspend fun setCurrentDateBinding(profileUid: String, enabled: Boolean) =
+        setBuiltInToolBinding(profileUid, BuiltInAgentTool.CURRENT_DATE, enabled)
+
+    private suspend fun setBuiltInToolBinding(profileUid: String, toolName: String, enabled: Boolean) {
         if (enabled) {
-            toolConnectionDao.replaceReadUrlBinding(newBinding(profileUid, null, BuiltInAgentTool.READ_URL))
+            toolConnectionDao.replaceBuiltInToolBinding(newBinding(profileUid, null, toolName))
         } else {
-            toolConnectionDao.removeReadUrlBinding(profileUid)
+            toolConnectionDao.removeBuiltInToolBinding(profileUid, toolName)
         }
     }
 

@@ -51,9 +51,7 @@ class AgentToolResolver @Inject constructor(
     }
 
     suspend fun resolve(profileUid: String): List<ResolvedAgentTool> {
-        val resolved = mutableListOf(
-            CurrentDateTool().resolved(null, null, BuiltInAgentTool.CURRENT_DATE)
-        )
+        val resolved = mutableListOf<ResolvedAgentTool>()
         val bindings = toolConnectionRepository.listBindingsWithConnections(profileUid)
             .sortedWith(compareBy<AgentToolBindingWithConnection> { it.binding.toolName }.thenBy { it.binding.connectionUid ?: "" }.thenBy { it.binding.bindingUid })
         bindings
@@ -80,13 +78,16 @@ class AgentToolResolver @Inject constructor(
     private suspend fun resolveBinding(binding: AgentToolBindingWithConnection): ResolvedAgentTool? = when (binding.binding.toolName) {
         WEB_SEARCH_TOOL -> resolveWebSearch(binding.connection)
 
-        BuiltInAgentTool.READ_URL -> if (binding.binding.connectionUid == null) {
-            ReadUrlTool().resolved(null, null, BuiltInAgentTool.READ_URL)
-        } else {
-            null
-        }
-
-        else -> null
+        else ->
+            binding.binding.toolName
+                .takeIf { binding.binding.connectionUid == null }
+                ?.let { toolName ->
+                    when (toolName) {
+                        BuiltInAgentTool.CURRENT_DATE -> CurrentDateTool()
+                        BuiltInAgentTool.READ_URL -> ReadUrlTool()
+                        else -> null
+                    }?.resolved(null, null, toolName)
+                }
     }
 
     private suspend fun resolveWebSearch(connection: ToolConnection?): ResolvedAgentTool? {

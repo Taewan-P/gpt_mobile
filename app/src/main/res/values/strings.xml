@@ -490,6 +490,7 @@
     <string name="tool_trace_result">Result</string>
     <string name="tool_trace_export_header">Tool calls (%1$d)</string>
     <string name="tool_trace_timing_started_at">started at</string>
+    <string name="current_date">Current date</string>
     <string name="read_url">Read URL</string>
     <string name="mcp_tools">MCP tools</string>
     <string name="mcp_tools_assigned">%1$d assigned</string>

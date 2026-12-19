@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Numbers
@@ -533,6 +534,14 @@ fun PlatformSettingScreen(
                             onItemClick = settingViewModel::openSearchBackendDialog,
                             showTrailingIcon = true,
                             showLeadingIcon = false
+                        )
+                        PreferenceListSwitch(
+                            modifier = Modifier.heightIn(min = 64.dp),
+                            title = stringResource(R.string.current_date),
+                            icon = Icons.Filled.DateRange,
+                            enabled = platformData.enabled,
+                            isChecked = toolBindingState.currentDateEnabled,
+                            onCheckedChange = settingViewModel::toggleCurrentDate
                         )
                         PreferenceListSwitch(
                             modifier = Modifier.heightIn(min = 64.dp),

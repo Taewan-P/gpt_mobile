@@ -174,6 +174,7 @@ class PlatformSettingViewModel @Inject constructor(
                     selectedSearchConnectionUid = bindings.firstOrNull {
                         it.toolName == WEB_SEARCH_TOOL && it.connectionUid in searchConnectionUids
                     }?.connectionUid,
+                    currentDateEnabled = bindings.any { it.toolName == BuiltInAgentTool.CURRENT_DATE && it.connectionUid == null },
                     readUrlEnabled = bindings.any { it.toolName == BuiltInAgentTool.READ_URL && it.connectionUid == null },
                     mcpConnections = mcpConnections,
                     selectedMcpTools = bindings.mapNotNull { binding ->
@@ -521,6 +522,16 @@ class PlatformSettingViewModel @Inject constructor(
         }
     }
 
+    fun toggleCurrentDate(enabled: Boolean) {
+        viewModelScope.launch {
+            runCatching { toolConnectionRepository.setCurrentDateBinding(platformUid, enabled) }
+                .onSuccess {
+                    _toolBindingState.update { it.copy(currentDateEnabled = enabled, errorMessage = null) }
+                }
+                .onFailure(::showToolError)
+        }
+    }
+
     fun toggleReadUrl(enabled: Boolean) {
         viewModelScope.launch {
             runCatching { toolConnectionRepository.setReadUrlBinding(platformUid, enabled) }
@@ -644,6 +655,7 @@ class PlatformSettingViewModel @Inject constructor(
     data class ToolBindingState(
         val searchConnections: List<ToolConnection> = emptyList(),
         val selectedSearchConnectionUid: String? = null,
+        val currentDateEnabled: Boolean = false,
         val readUrlEnabled: Boolean = false,
         val mcpConnections: List<ToolConnection> = emptyList(),
         val selectedMcpTools: Set<ToolBindingSelection> = emptySet(),
