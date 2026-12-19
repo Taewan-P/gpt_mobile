@@ -126,7 +126,9 @@ class ChatCompletionsEventAssembler {
             }
             delta.function?.arguments?.let { call.arguments.append(it) }
         }
-        if (finishReason == "tool_calls") {
+        // Gemini and some Ollama builds end a streamed tool call with "stop"
+        // instead of "tool_calls"; any terminal reason but "length" flushes it.
+        if (pending.isNotEmpty() && !finishReason.isNullOrEmpty() && finishReason != "length") {
             pending.values.forEach { call ->
                 val callId = call.callId?.takeIf { it.isNotBlank() }
                 val name = call.name?.takeIf { it.isNotBlank() }

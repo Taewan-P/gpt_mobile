@@ -106,6 +106,26 @@ class ProviderEventAssemblerTest {
     }
 
     @Test
+    fun `chat completions assembler flushes a tool call that finishes with stop`() {
+        // Gemini's OpenAI-compatible endpoint reports "stop" after a function call
+        val events = assembleChatChunks(
+            """{"id":"chat_1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_gem_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"agents\"}"}}]},"finish_reason":null}]}""",
+            """{"id":"chat_1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
+        )
+
+        assertEquals(
+            listOf(
+                ProviderEvent.ToolCall(
+                    callId = "call_gem_1",
+                    name = "web_search",
+                    arguments = buildJsonObject { put("query", "agents") }
+                )
+            ),
+            events
+        )
+    }
+
+    @Test
     fun `chat completions assembler accepts a name delta that omits index`() {
         val events = assembleChatChunks(
             """{"id":"chat_1","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_00_abc","type":"function","function":{"name":"web_search","arguments":""}}]},"finish_reason":null}]}""",
