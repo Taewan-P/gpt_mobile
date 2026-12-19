@@ -221,6 +221,10 @@ class ChatRepositoryImplTest {
         val traceDao = RecordingToolEventDao()
         val repository = createRepository(
             localRuntime = runtime,
+            agentToolResolver = toolResolver(
+                SingleToolConnectionDao(binding = AgentToolBinding("binding-date", "local-platform", null, "current_date")),
+                MapSecretVault(emptyMap())
+            ),
             localModelRepository = FakeLocalModelRepository(
                 downloadedPaths = mapOf("gemma3-1b-it" to "/models/gemma.litertlm")
             ),
@@ -577,7 +581,7 @@ class ChatRepositoryImplTest {
             ),
             states
         )
-        assertEquals(listOf("current_date", "web_search"), openAIAPI.requests.first().tools!!.map { it.function.name }.sorted())
+        assertEquals(listOf("web_search"), openAIAPI.requests.first().tools!!.map { it.function.name }.sorted())
         assertEquals("call_exact", openAIAPI.requests.last().messages.takeLast(2).first().toolCalls!!.single().id)
         val event = traceDao.events.single()
         assertEquals("run-web", event.runId)
@@ -609,7 +613,16 @@ class ChatRepositoryImplTest {
         }
         val trace = RecordingToolEventDao()
         val store = dev.chungjungsoo.gptmobile.data.context.InMemoryCompactionStore()
-        val repository = createRepository(openAIAPI = api, toolEventRecorder = ToolEventRecorder(trace.asDao()), contextLimit = 1000, compactionStore = store)
+        val repository = createRepository(
+            openAIAPI = api,
+            agentToolResolver = toolResolver(
+                SingleToolConnectionDao(binding = AgentToolBinding("binding-mid-run", "custom-platform", null, "current_date")),
+                MapSecretVault(emptyMap())
+            ),
+            toolEventRecorder = ToolEventRecorder(trace.asDao()),
+            contextLimit = 1000,
+            compactionStore = store
+        )
         val states = repository.completeChat(
             listOf(MessageV2(chatId = 60, content = "CALL-ONCE: get the current date", platformType = null)),
             emptyList(),

@@ -7,7 +7,6 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import dev.chungjungsoo.gptmobile.data.database.entity.AgentToolBinding
-import dev.chungjungsoo.gptmobile.data.database.entity.BuiltInAgentTool
 import dev.chungjungsoo.gptmobile.data.database.entity.ToolConnection
 import dev.chungjungsoo.gptmobile.data.database.entity.ToolConnectionType
 
@@ -91,15 +90,14 @@ interface ToolConnectionDao {
     }
 
     @Transaction
-    suspend fun replaceReadUrlBinding(binding: AgentToolBinding) {
-        require(binding.toolName == BuiltInAgentTool.READ_URL)
-        deleteBuiltInToolBinding(binding.profileUid, BuiltInAgentTool.READ_URL)
+    suspend fun replaceBuiltInToolBinding(binding: AgentToolBinding) {
+        deleteBuiltInToolBinding(binding.profileUid, binding.toolName)
         insertBinding(binding)
     }
 
     @Transaction
-    suspend fun removeReadUrlBinding(profileUid: String) {
-        deleteBuiltInToolBinding(profileUid, BuiltInAgentTool.READ_URL)
+    suspend fun removeBuiltInToolBinding(profileUid: String, toolName: String) {
+        deleteBuiltInToolBinding(profileUid, toolName)
     }
 
     @Transaction

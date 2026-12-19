@@ -265,6 +265,27 @@ class PlatformSettingViewModelTest {
     }
 
     @Test
+    fun `current date defaults to disabled and toggling writes only its own binding`() = runTest {
+        val dao = FakeToolConnectionDao()
+        val viewModel = testViewModel(dao)
+
+        viewModel.loadToolBindings()
+        assertFalse(viewModel.toolBindingState.value.currentDateEnabled)
+        assertTrue(dao.listBindingsByProfile("profile-1").isEmpty())
+
+        viewModel.toggleCurrentDate(enabled = true)
+        assertEquals(listOf("current_date"), dao.listBindingsByProfile("profile-1").map { it.toolName })
+        assertTrue(viewModel.toolBindingState.value.currentDateEnabled)
+
+        viewModel.loadToolBindings()
+        assertTrue(viewModel.toolBindingState.value.currentDateEnabled)
+
+        viewModel.toggleCurrentDate(enabled = false)
+        assertTrue(dao.listBindingsByProfile("profile-1").isEmpty())
+        assertFalse(viewModel.toolBindingState.value.currentDateEnabled)
+    }
+
+    @Test
     fun `closing MCP tools dialog cancels discovery loading state`() = runTest {
         val dao = FakeToolConnectionDao(
             connections = mutableMapOf("mcp-1" to testConnection("mcp-1", ToolConnectionType.MCP))

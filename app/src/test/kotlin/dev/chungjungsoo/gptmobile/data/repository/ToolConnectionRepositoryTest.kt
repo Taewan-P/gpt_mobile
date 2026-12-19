@@ -193,20 +193,26 @@ class ToolConnectionRepositoryTest {
     }
 
     @Test
-    fun `read url toggle uses builtin null connection and preserves web search`() = runBlocking {
+    fun `built in tool toggles use builtin null connection and preserve web search`() = runBlocking {
         val dao = FakeToolConnectionDao()
         val repository = ToolConnectionRepository(dao, ConnectionFakeSecretVault())
         repository.upsertConnection(searchConnection("search"))
         repository.replaceWebSearchBinding("profile-1", "search")
-
-        repository.setReadUrlBinding("profile-1", enabled = true)
-        assertEquals(
-            listOf("read_url:null", "web_search:search"),
-            repository.listBindingsByProfile("profile-1").map { "${it.toolName}:${it.connectionUid}" }
+        val toggles: List<Pair<String, suspend (Boolean) -> Unit>> = listOf(
+            BuiltInAgentTool.READ_URL to { enabled -> repository.setReadUrlBinding("profile-1", enabled) },
+            BuiltInAgentTool.CURRENT_DATE to { enabled -> repository.setCurrentDateBinding("profile-1", enabled) }
         )
 
-        repository.setReadUrlBinding("profile-1", enabled = false)
-        assertEquals(listOf("web_search:search"), repository.listBindingsByProfile("profile-1").map { "${it.toolName}:${it.connectionUid}" })
+        toggles.forEach { (toolName, toggle) ->
+            toggle(true)
+            assertEquals(
+                listOf("$toolName:null", "web_search:search"),
+                repository.listBindingsByProfile("profile-1").map { "${it.toolName}:${it.connectionUid}" }
+            )
+
+            toggle(false)
+            assertEquals(listOf("web_search:search"), repository.listBindingsByProfile("profile-1").map { "${it.toolName}:${it.connectionUid}" })
+        }
     }
 
     @Test

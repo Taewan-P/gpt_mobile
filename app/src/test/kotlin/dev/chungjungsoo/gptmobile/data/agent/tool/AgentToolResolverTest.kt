@@ -27,14 +27,36 @@ import org.junit.Test
 
 class AgentToolResolverTest {
     @Test
-    fun `zero bindings resolves current date tool`() = runBlocking {
+    fun `zero bindings resolves no tools`() = runBlocking {
         val resolver = resolver()
 
-        val resolved = resolver.resolve("profile-1").single()
+        assertTrue(resolver.resolve("profile-1").isEmpty())
+    }
 
-        assertEquals("current_date", resolved.modelToolName)
-        assertEquals(null, resolved.connectionUid)
-        assertEquals(null, resolved.connectionName)
+    @Test
+    fun `built in tool rows assign their tool only without a connection`() = runBlocking {
+        val cases: List<Pair<String, Class<out AgentTool>>> = listOf(
+            BuiltInAgentTool.CURRENT_DATE to CurrentDateTool::class.java,
+            BuiltInAgentTool.READ_URL to ReadUrlTool::class.java
+        )
+
+        cases.forEach { (toolName, toolClass) ->
+            val assignedDao = ResolverFakeToolConnectionDao()
+            assignedDao.bind(null, binding("profile-1", null, toolName))
+
+            val resolved = resolver(assignedDao).resolve("profile-1").single()
+
+            assertEquals(toolClass, resolved.tool.javaClass)
+            assertEquals(toolName, resolved.realToolName)
+            assertEquals(toolName, resolved.modelToolName)
+            assertEquals(null, resolved.connectionUid)
+            assertEquals(null, resolved.connectionName)
+
+            val boundDao = ResolverFakeToolConnectionDao()
+            boundDao.bind(connection("search-1", ToolConnectionType.FIRECRAWL), binding("profile-1", "search-1", toolName))
+
+            assertTrue("$toolName must stay unassigned on a connection row", resolver(boundDao).resolve("profile-1").isEmpty())
+        }
     }
 
     @Test
@@ -71,7 +93,7 @@ class AgentToolResolverTest {
 
         val resolved = resolver.resolve("profile-1")
 
-        assertEquals(listOf("current_date", "read_url"), resolved.map { it.tool.definition.name })
+        assertEquals(listOf("read_url"), resolved.map { it.tool.definition.name })
         assertEquals(null, resolved.single { it.modelToolName == "read_url" }.connectionUid)
     }
 
@@ -150,28 +172,13 @@ class AgentToolResolverTest {
     }
 
     @Test
-    fun `read url binding exposes default read_url tool snapshot`() = runBlocking {
-        val dao = ResolverFakeToolConnectionDao()
-        val resolver = resolver(dao)
-        dao.bind(null, binding("profile-1", null, BuiltInAgentTool.READ_URL))
-
-        val resolved = resolver.resolve("profile-1").single { it.modelToolName == "read_url" }
-
-        assertEquals(ReadUrlTool::class.java, resolved.tool.javaClass)
-        assertEquals(null, resolved.connectionUid)
-        assertEquals(null, resolved.connectionName)
-        assertEquals("read_url", resolved.realToolName)
-        assertEquals("read_url", resolved.modelToolName)
-    }
-
-    @Test
     fun `orphan and unknown bindings are ignored`() = runBlocking {
         val dao = ResolverFakeToolConnectionDao()
         val resolver = resolver(dao)
         dao.bind(null, binding("profile-1", "missing", "web_search"))
         dao.bind(connection("search-1", ToolConnectionType.FIRECRAWL, secretRef = "secret-1"), binding("profile-1", "search-1", "unknown_tool"))
 
-        assertEquals(listOf("current_date"), resolver.resolve("profile-1").map { it.modelToolName })
+        assertTrue(resolver.resolve("profile-1").isEmpty())
     }
 
     @Test
@@ -267,7 +274,7 @@ class AgentToolResolverTest {
 
         val resolved = resolver.resolve("profile-1")
 
-        assertEquals(listOf("current_date"), resolved.map { it.modelToolName })
+        assertTrue(resolved.none { it.connectionUid == "mcp-1" })
     }
 
     @Test
@@ -348,7 +355,7 @@ class AgentToolResolverTest {
 
             val resolved = resolver.resolve("profile-1")
 
-            assertEquals(listOf("current_date", "mcp__mcp-good__echo"), resolved.map { it.modelToolName })
+            assertEquals(listOf("mcp__mcp-good__echo"), resolved.map { it.modelToolName })
             manager.closeAll()
             networkClient().close()
         }
@@ -370,7 +377,7 @@ class AgentToolResolverTest {
 
         val resolved = resolver.resolve("profile-1")
 
-        assertEquals(listOf("current_date", "read_url", "web_search"), resolved.map { it.modelToolName })
+        assertEquals(listOf("read_url", "web_search"), resolved.map { it.modelToolName })
         assertEquals("search-a", resolved.single { it.modelToolName == "web_search" }.connectionUid)
         assertEquals(WebSearchProvider.FIRECRAWL, resolved.single { it.modelToolName == "web_search" }.tool.webSearchConfig().provider)
     }
