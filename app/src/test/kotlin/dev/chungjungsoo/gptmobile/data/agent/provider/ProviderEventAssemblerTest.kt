@@ -129,7 +129,8 @@ class ProviderEventAssemblerTest {
     fun `chat completions assembler does not run a tool call that finishes with content filter`() {
         val events = assembleChatChunks(
             """{"id":"chat_1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_cf_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"agents\"}"}}]},"finish_reason":null}]}""",
-            """{"id":"chat_1","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}"""
+            """{"id":"chat_1","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}""",
+            """{"id":"chat_1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
         )
 
         assertEquals(emptyList<ProviderEvent>(), events)
